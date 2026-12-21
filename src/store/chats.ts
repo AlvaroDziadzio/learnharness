@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
 import type { ChatStore, ChatWriteOptions } from "../core/ports.ts";
-import type { ChatRecord, ChatSettings, ChatSummary, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
+import type { ChatParent, ChatRecord, ChatSettings, ChatSummary, CourseState, CourseTopic, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
 import { sameAntigravityResume, validAntigravityResume, type AntigravityResumeReference, type StoredChatRecord, type StoredSideChatThread } from "../core/antigravity-resume.ts";
 import type { LhMessage } from "../core/native-messages.ts";
@@ -35,7 +35,7 @@ function chatFile(id: string): string {
  *  phase, busy, pendingQuestion) is already announced by turn-started /
  *  turn-settled, which the sidebar refetches on. Silence here is law,
  *  not oversight. */
-function createChat(title: string, kind?: "practice"): ChatRecord {
+function createChat(title: string, kind?: "practice" | "course", parent?: ChatParent): ChatRecord {
 	const now = new Date().toISOString();
 	const record: ChatRecord = {
 		id: `chat_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 8)}`,
@@ -46,6 +46,10 @@ function createChat(title: string, kind?: "practice"): ChatRecord {
 		// Practice sessions carry the marker; teach stays ABSENT (absence
 		// reads as teach — pre-practice records never migrate).
 		...(kind === "practice" ? { kind: "practice" as const } : {}),
+		// A course parent starts with an empty plan and note.
+		...(kind === "course" ? { kind: "course" as const, course: { topics: [], note: "", spawned: {} } } : {}),
+		// Course children only; absence means no parent course.
+		...(parent ? { parent: { courseId: parent.courseId, topicId: parent.topicId } } : {}),
 	};
 	fs.mkdirSync(PATHS.chats, { recursive: true });
 	writeChat(record);
@@ -70,6 +74,23 @@ function writeChat(record: StoredChatWithSideResume, requireAtomic = false): voi
 
 function isJsonObject(value: unknown): value is object {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validParent(value: unknown): value is ChatParent {
+	return isJsonObject(value) && typeof (value as ChatParent).courseId === "string" && typeof (value as ChatParent).topicId === "string";
+}
+
+function validTopic(value: unknown): value is CourseTopic {
+	const t = value as CourseTopic;
+	return isJsonObject(value) && typeof t.id === "string" && typeof t.title === "string" && typeof t.summary === "string" &&
+		(t.kind === "teach" || t.kind === "practice") && (t.status === "todo" || t.status === "active" || t.status === "done") &&
+		Array.isArray(t.sessionIds) && t.sessionIds.every((id) => typeof id === "string");
+}
+
+function validCourse(value: unknown): value is CourseState {
+	const c = value as CourseState;
+	return isJsonObject(value) && Array.isArray(c.topics) && c.topics.every(validTopic) && typeof c.note === "string" &&
+		isJsonObject(c.spawned) && Object.values(c.spawned).every((id) => typeof id === "string");
 }
 
 function getStoredChat(id: string): StoredChatWithSideResume | null {
@@ -99,6 +120,16 @@ function getStoredChat(id: string): StoredChatWithSideResume | null {
 		isJsonObject(thread) && Array.isArray(thread.messages) && thread.messages.every(isJsonObject)
 	))) {
 		console.error(`[chat ${id}] malformed sideChats: expected thread objects with arrays of message objects — refusing to read it`);
+		return null;
+	}
+	// A damaged course link only loses the nesting, never the session.
+	if (record.parent !== undefined && !validParent(record.parent)) {
+		console.error(`[chat ${id}] malformed parent: expected { courseId, topicId } strings — dropping it`);
+		delete record.parent;
+	}
+	// A damaged course state must never be rewritten as if it were empty.
+	if (record.course !== undefined && !validCourse(record.course)) {
+		console.error(`[chat ${id}] malformed course state — refusing to read it`);
 		return null;
 	}
 	if (!validAntigravityResume(record.antigravityResume, record.messages?.length ?? 0)) delete record.antigravityResume;
@@ -197,7 +228,7 @@ function listChats(projectMessages?: (record: StoredChatRecord) => readonly LhMe
 						console.error(`[chat ${id}] expected updatedAt to be a string — skipping summary`);
 						return null;
 					}
-					const { messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, antigravityResume: _antigravityResume, ...summary } = record;
+					const { messages, tree, turns, extractions, course: _course, imageSnapshots: _imageSnapshots, sideChats: _sideChats, antigravityResume: _antigravityResume, ...summary } = record;
 					const projected = projectMessages?.(record) ?? messages;
 					return {
 						// turns and extractions stay out of the list payload (list =
@@ -368,6 +399,20 @@ function saveTree(id: string, tree: PlanTree): void {
 	writeChat(record);
 }
 
+/** Course parents: one synchronous read-modify-write of the plan, note and
+ *  spawn ledger, so a concurrent turn's saveMessages never loses it and it
+ *  never loses messages. Null when the chat is gone or is not a course.
+ *  Silent and not conversation activity, like saveTree. */
+function updateCourse(id: string, update: (course: CourseState) => CourseState): CourseState | null {
+	const record = getStoredChat(id);
+	if (!record?.course) return null;
+	const next = update(structuredClone(record.course));
+	if (!validCourse(next)) throw new Error("Invalid course state");
+	record.course = next;
+	writeChat(record);
+	return structuredClone(next);
+}
+
 /** Side-question threads (2026-11-02): one synchronous read-modify-write,
  *  so a concurrent turn's saveMessages (which re-reads the record) never
  *  loses a thread and a thread write never loses messages. Null when the
@@ -416,6 +461,7 @@ export const chatStore: ChatStore = {
 	saveMessages,
 	saveImageSnapshot,
 	saveTree,
+	updateCourse,
 	saveSettings,
 	renameChat,
 	deleteChat,

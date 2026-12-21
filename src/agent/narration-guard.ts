@@ -21,7 +21,8 @@ export const SEND_TO_USER_DELIVERY_RULE =
 	"Deliver learner-facing prose through `send_to_user`; ordinary response text may be converted into summarized thinking instead of reaching the learner. " +
 	"Send the complete explanation, example, or commentary before calling the accompanying question tool. " +
 	"Question-only turns do not require an extra message. " +
-	"A question whose response contains narration but no delivered prose may be rejected so you can deliver the missing explanation and retry.";
+	"A question whose response contains narration but no delivered prose may be rejected so you can deliver the missing explanation and retry. " +
+	"Each message reaches the learner once: after your last `send_to_user`, end the turn without restating it as ordinary text.";
 
 export function narrationGuardApplies(
 	kind: string,

@@ -79,7 +79,7 @@ import { PlanMarginalia, planExists } from "@/components/plan-window";
 import { useSessionPlanOpening } from "./session-plan-opening";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
 import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
-import { ArrowRightIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
+import { ArrowRightIcon, DumbbellIcon, GraduationCapIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
 import { PluginQuestionDockContent } from "./plugin-question-dock";
@@ -108,6 +108,8 @@ import { PluginProblemSubmitted } from "./plugin-problem-submitted";
 import { readPluginProblemSubmission, pluginProblemById } from "@/src/core";
 import { ThinkingCard, ProblemCard, type PracticeThinkingData } from "@/components/practice-cards";
 import { GraphContextCard, type GraphContextData } from "@/components/graph-context-card";
+import { BackToCourseButton, CourseBriefCard, CourseGuidanceCard, CourseReportCard, CourseReturnCard } from "@/components/course-cards";
+import type { ChatParent, CourseBriefDetails, CourseGuidanceDetails, CourseReportDetails, CourseReturnDetails } from "@/src/core";
 import { TopBar } from "@/components/top-bar";
 import { PluginSessionTopBarActions } from "@/components/plugin-chrome";
 import { usePluginShortcutPage } from "@/components/plugin-shortcuts";
@@ -273,6 +275,8 @@ export function Chat({
 	initiallyCompacting = false,
 	initialConfigured = false,
 	kind = "teach",
+	parent,
+	courseTitle,
 }: {
 	chatId: string;
 	title: string;
@@ -284,7 +288,11 @@ export function Chat({
 	/** The session kind (practice sessions, owner 2026-10-04): practice
 	 *  renders no phase chip (no probe→teach arc applies) and a Practice
 	 *  tag rides the header instead. */
-	kind?: "teach" | "practice";
+	kind?: "teach" | "practice" | "course";
+	/** Course children: the parent course ("Back to course" in the top bar). */
+	parent?: ChatParent;
+	/** Course lessons: the course's title, for the way back. */
+	courseTitle?: string;
 	initialPrompt?: string;
 	/** A teacher turn is running server-side but attached to no client
 	 * (navigated away mid-turn, returned while in flight). */
@@ -2040,6 +2048,10 @@ export function Chat({
 				let author: PluginTranscriptEntry["author"];
 				switch (part.type) {
 					case "data-graph-context": node = <GraphContextCard data={part.data as GraphContextData} />; actionKind = "other"; break;
+					case "data-course-brief": node = <CourseBriefCard data={part.data as CourseBriefDetails} />; actionKind = "other"; break;
+					case "data-course-report": node = <CourseReportCard data={part.data as CourseReportDetails} />; actionKind = "other"; break;
+					case "data-course-guidance": node = <CourseGuidanceCard data={part.data as CourseGuidanceDetails} />; actionKind = "other"; break;
+					case "data-course-return": node = <CourseReturnCard data={part.data as CourseReturnDetails & { reportLanded: boolean }} />; flowKind = "work"; actionKind = "notice"; break;
 					case "data-compaction":
 						node = <CompactionMomentDivider data={part.data as CompactionDividerData} />; flowKind = "work"; actionKind = "notice"; break;
 					case "data-compaction-cut":
@@ -2227,10 +2239,23 @@ export function Chat({
 					{/* Practice (owner, 2026-10-04): the coverage ring hides —
 				    practice never extracts, so an ever-filling ring with no
 				    run behind it would lie. */}
-					{kind !== "practice" && <CoverageRing chatId={chatId} refreshKey={coverageTick} />}
+					{kind !== "practice" && kind !== "course" && <CoverageRing chatId={chatId} refreshKey={coverageTick} />}
+					{/* Course children: back to the course, which replies once
+					    the session's report has landed. */}
+					{parent && <BackToCourseButton chatId={chatId} courseTitle={courseTitle} />}
 					{/* Practice sessions: no phase arc — a quiet Practice tag
-					    instead of the phase chip. */}
-					{kind === "practice" ? (
+					    instead of the phase chip. Course parents: a Course tag. */}
+					{kind === "course" ? (
+						<span
+							data-testid="phase-chip"
+							data-phase="course"
+							aria-hidden="true"
+							className="pointer-events-none flex shrink-0 select-none items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground"
+						>
+							<GraduationCapIcon className="size-3" />
+							Course
+						</span>
+					) : kind === "practice" ? (
 						<span
 							data-testid="phase-chip"
 							data-phase="practice"

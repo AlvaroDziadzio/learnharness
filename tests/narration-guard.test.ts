@@ -41,7 +41,7 @@ describe("narrationGuardApplies", () => {
 	] as const) {
 		it(`${provider}/${id}: shares the tool's gate, with teacher-only enforcement`, () => {
 			const model = { provider, id };
-			for (const kind of ["teacher", "prober", "practice"]) {
+			for (const kind of ["teacher", "prober", "practice", "course"]) {
 				assert.equal(sendToUserApplies(kind, model, false), enabled && kind !== "practice");
 				assert.equal(narrationGuardApplies(kind, model, false), enabled && kind === "teacher");
 				assert.equal(sendToUserApplies(kind, model, true), false);
@@ -50,7 +50,7 @@ describe("narrationGuardApplies", () => {
 		});
 	}
 	it("pins the approved delivery and retry wording", () => {
-		assert.equal(SEND_TO_USER_DELIVERY_RULE, "## Delivering your prose\n\nDeliver learner-facing prose through `send_to_user`; ordinary response text may be converted into summarized thinking instead of reaching the learner. Send the complete explanation, example, or commentary before calling the accompanying question tool. Question-only turns do not require an extra message. A question whose response contains narration but no delivered prose may be rejected so you can deliver the missing explanation and retry.");
+		assert.equal(SEND_TO_USER_DELIVERY_RULE, "## Delivering your prose\n\nDeliver learner-facing prose through `send_to_user`; ordinary response text may be converted into summarized thinking instead of reaching the learner. Send the complete explanation, example, or commentary before calling the accompanying question tool. Question-only turns do not require an extra message. A question whose response contains narration but no delivered prose may be rejected so you can deliver the missing explanation and retry. Each message reaches the learner once: after your last `send_to_user`, end the turn without restating it as ordinary text.");
 		assert.equal(BARE_SEND_TO_USER_BLOCK_REASON, "Your `send_to_user` call used the bare tool name, so it was rejected and the learner has not seen that message. Resend it through `send_to_user` (exposed as `mcp__learnharness__send_to_user`), then retry this question.");
 		assert.equal(INVALID_JSON_SEND_TO_USER_BLOCK_REASON, "Your `send_to_user` call had invalid JSON input, so the learner has not seen that message. Resend it through `send_to_user` (exposed as `mcp__learnharness__send_to_user`) with valid JSON input, then retry this question.");
 		assert.equal(NARRATION_BLOCK_REASON, "This response contains narration but no delivered learner-facing prose. Write the explanation or commentary the learner needs through `send_to_user`, then retry this question. Deliver learner-facing content, not internal reasoning.");

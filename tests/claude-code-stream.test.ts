@@ -34,6 +34,7 @@ import { Agent } from "@earendil-works/pi-agent-core";
 import { Type } from "typebox";
 
 import { parseCliLine } from "../src/agent/claude-code/cli-events.ts";
+import { isNarrationBlock } from "../src/agent/narration-guard.ts";
 import { ClaudeCodeError } from "../src/agent/claude-code/constants.ts";
 import { rejectedSendToUserReason } from "../src/agent/claude-code/rejected-output.ts";
 import { LIVE_PROCESS_IDLE_TIMEOUT_MS, liveProcessIdleTimeoutMs } from "../src/agent/claude-code/live-processes.ts";
@@ -376,6 +377,27 @@ test("thinking deltas map to thinking_*", async (t) => {
 		{ type: "thinking", thinking: "Sockets are endpoints." },
 		{ type: "text", text: "An endpoint." },
 	]);
+});
+
+test("thinking signatures stay on the block, so the narration guard can read them", async (t) => {
+	const narration = Buffer.from("....narration....").toString("base64");
+	const { events } = await runScenario(t, [
+		streamEvent({ type: "message_start", message: { usage: { input_tokens: 3, output_tokens: 1 } } }),
+		streamEvent({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } }),
+		streamEvent({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Summarized prose." } }),
+		streamEvent({ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: narration } }),
+		streamEvent({ type: "content_block_stop", index: 0 }),
+		streamEvent({ type: "content_block_start", index: 1, content_block: { type: "text", text: "" } }),
+		streamEvent({ type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "Done." } }),
+		streamEvent({ type: "content_block_stop", index: 1 }),
+		streamEvent({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 9 } }),
+		streamEvent({ type: "message_stop" }),
+	]);
+	const done = getLastEvent(events);
+	assert.ok(done.type === "done");
+	const thinking = done.message.content[0];
+	assert.deepEqual(thinking, { type: "thinking", thinking: "Summarized prose.", thinkingSignature: narration });
+	assert.equal(isNarrationBlock(thinking as { type: string; thinkingSignature?: string }), true);
 });
 
 test("tool scenario ends with toolcall_end (Claude's tool_use id, unprefixed name) and done(toolUse)", async (t) => {

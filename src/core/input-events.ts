@@ -47,7 +47,9 @@ import {
 	questionCallsOf,
 	pluginQuestionCallsOf,
 	pendingProblemDismissalOf,
+	openingOwed,
 } from "./native-messages.ts";
+import { returnReplyOwed } from "./course.ts";
 import { QUESTION_TOOLS, toolQuestionKind } from "./pending.ts";
 import { isPluginQuestionJson, type JsonValue, type PluginQuestionOccurrence } from "./plugin-questions.ts";
 import { preparePluginProblemSubmissionImages, type PluginProblemSubmissionImages } from "./plugin-submissions.ts";
@@ -76,7 +78,14 @@ export type ChatInput =
 	 *  explicit go-ahead during the between-problems pause — the Next
 	 *  chip or Enter on an empty composer. Practice sessions only, and
 	 *  only with nothing active (mid-problem input rides the dock). */
-	| { type: "next" };
+	| { type: "next" }
+	/** The tutor-first opening of a course child: runs the first turn from
+	 *  the course-brief marker alone. Admitted only before any conversation
+	 *  exists, so a reload can never open twice. */
+	| { type: "open" }
+	/** The course parent's reply after "Back to course": runs one turn from
+	 *  the course-return marker (and the report it awaited) already on disk. */
+	| { type: "return" };
 
 /** A wake-pipeline steer delivery — same turn composition, server-origin.
  *  Wave C (2026-09-26): the idle wake carries EVERY queued marker as its
@@ -282,6 +291,10 @@ export function parseChatInput(input: unknown): ChatInput {
 		}
 		case "next":
 			return { type: "next" };
+		case "open":
+			return { type: "open" };
+		case "return":
+			return { type: "return" };
 		default:
 			throw new ChatInputError(`unknown input type: ${String(i.type)}`);
 	}
@@ -318,6 +331,13 @@ export function inputAppends(
 		}
 		case "continue":
 			return dismissalConclusion(record);
+		case "open":
+			if (!openingOwed(record.messages)) throw new ChatInputError("Only a new course session can open with the tutor speaking first");
+			// The markers already on disk are the whole opening context.
+			return [];
+		case "return":
+			if (record.kind !== "course" || !returnReplyOwed(record.messages)) throw new ChatInputError("This course has no return to reply to");
+			return [];
 		case "retry":
 			// The input already landed write-ahead. retryDrops affects only
 			// the temporary agent history — nothing new appends here.

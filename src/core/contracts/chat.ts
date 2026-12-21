@@ -16,7 +16,37 @@ import type { EmissionStats } from "./graph.ts";
 /** Session kind: teach is the default when a saved record omits kind.
  * Practice uses the adaptive-practice agent without teaching extraction or
  * graph writes. Reading an absent kind does not require a record migration. */
-export type ChatKind = "teach" | "practice";
+export type ChatKind = "teach" | "practice" | "course";
+
+// ─── Courses (native course parent + child sessions) ─────────────────────────
+
+/** One topic of a course parent's plan, written by the course agent's tools. */
+export interface CourseTopic {
+	id: string;
+	title: string;
+	summary: string;
+	kind: "teach" | "practice";
+	status: "todo" | "active" | "done";
+	/** Child sessions started for this topic, oldest first. */
+	sessionIds: string[];
+}
+
+/** A course parent's own state. The plan is structured; the note is one
+ * free-text document whose copy rides every child's brief at creation. */
+export interface CourseState {
+	topics: CourseTopic[];
+	/** The course note ("" until the course agent writes one). */
+	note: string;
+	/** offer_lesson call id → the lesson it created. A second click on the
+	 * same next-lesson card opens the existing child. */
+	spawned: Record<string, string>;
+}
+
+/** A course child's link to its parent. */
+export interface ChatParent {
+	courseId: string;
+	topicId: string;
+}
 
 /** One persisted native session under data/chats/<id>.json. Messages retain
  * native agent history; transcript rendering groups them into a separate view.
@@ -31,6 +61,10 @@ export interface ChatRecord {
 	imageSnapshots?: Record<string, ImageSnapshot>;
 	/** The session's kind; an absent field reads as teach. */
 	kind?: ChatKind;
+	/** Course parents only: the plan, note and spawn ledger. */
+	course?: CourseState;
+	/** Course children only: the parent course and topic. */
+	parent?: ChatParent;
 	/** The session's plan tree, written by the native plan tools. */
 	tree?: PlanTree;
 	/** Append-only usage log, separate from message history: one entry per billed
@@ -300,6 +334,8 @@ export interface ChatSummary {
 	updatedAt: string;
 	/** Normalized kind (absent record field reads as teach). */
 	kind: ChatKind;
+	/** Course children: the parent course (the sidebar nests them under it). */
+	parent?: ChatParent;
 	messageCount: number;
 	/** Transcript-derived phase: probe ends at successful probe_done completion;
 	 * plan ends at the first node-tagged teaching question call, not its answer. */

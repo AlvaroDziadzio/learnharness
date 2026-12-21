@@ -257,6 +257,15 @@ class ClaudeTurn {
 				return;
 			}
 
+			case "signatureDelta": {
+				// Kept on the block so the narration guard can see when the CLI
+				// summarized learner-facing prose into thinking.
+				const found = this.getBlock(event.index);
+				if (!found || found.block.type !== "thinking") return;
+				found.block.thinkingSignature = (found.block.thinkingSignature ?? "") + event.signature;
+				return;
+			}
+
 			case "toolInputDelta": {
 				const found = this.getBlock(event.index);
 				if (!found) return;
@@ -388,7 +397,7 @@ class ClaudeTurn {
 
 			case "thinking": {
 				const initialThinking = block.thinking ?? "";
-				this.output.content.push({ type: "thinking", thinking: initialThinking });
+				this.output.content.push({ type: "thinking", thinking: initialThinking, ...(block.signature ? { thinkingSignature: block.signature } : {}) });
 				this.stream.push({ type: "thinking_start", contentIndex, partial: this.output });
 				if (initialThinking.length > 0) {
 					this.stream.push({ type: "thinking_delta", contentIndex, delta: initialThinking, partial: this.output });

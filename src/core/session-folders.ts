@@ -15,7 +15,8 @@ export interface SidebarSession {
 }
 
 export type SessionTreeNode<T extends SidebarSession> =
-	| { type: "session"; session: T; score: number }
+	/** `nested`: a course's child sessions, shown under it (never placed on their own). */
+	| { type: "session"; session: T; score: number; nested?: T[] }
 	| { type: "folder"; folder: SourceFolder; children: SessionTreeNode<T>[]; activity: string | null; score: number };
 
 const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
@@ -39,22 +40,42 @@ const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: tr
 export function buildSessionTree<T extends SidebarSession>(
 	sessions: readonly T[],
 	organization: SourceOrganization | undefined,
-	options: { query: string; include?: (session: T) => boolean },
+	options: { query: string; include?: (session: T) => boolean; parentOf?: (session: T) => string | undefined },
 ): SessionTreeNode<T>[] {
 	const query = options.query.trim();
+	// COURSES: a child whose course is listed nests under it and is never
+	// placed on its own (it follows the course into folders). A course shows
+	// when it or any nested child passes the type filter and the search; a
+	// title match on the course shows all its passing children.
+	const ids = new Set(sessions.map((session) => session.id));
+	const nestedBy = new Map<string, T[]>();
+	for (const session of sessions) {
+		const parent = options.parentOf?.(session);
+		if (parent !== undefined && ids.has(parent)) nestedBy.set(parent, [...(nestedBy.get(parent) ?? []), session]);
+	}
+	const isNested = (session: T) => { const parent = options.parentOf?.(session); return parent !== undefined && ids.has(parent); };
 	const folders = organization?.folders ?? [];
 	const folderIds = new Set(folders.map((f) => f.id));
 	const sessionsByFolder = new Map<string | null, SessionTreeNode<T>[]>();
 	const occupied = new Set<string>(); // folders directly holding any session
 	for (const session of sessions) {
+		if (isNested(session)) continue;
 		const placed = organization ? placementOf(organization, session.id)?.folderId ?? null : null;
 		const parent = placed !== null && folderIds.has(placed) ? placed : null;
 		if (parent !== null) occupied.add(parent);
-		if (options.include && !options.include(session)) continue;
-		const score = query ? fuzzyScore(query, session.title) : 0;
+		const included = !options.include || options.include(session);
+		const ownScore = query ? fuzzyScore(query, session.title) : 0;
+		const children = (nestedBy.get(session.id) ?? []).filter((child) => !options.include || options.include(child));
+		const scored = children.map((child) => ({ child, score: query ? fuzzyScore(query, child.title) : 0 }));
+		const shownChildren = ownScore !== null && included ? scored.map((c) => c.child) : scored.filter((c) => c.score !== null).map((c) => c.child);
+		const childScore = Math.max(-Infinity, ...scored.flatMap((c) => c.score === null ? [] : [c.score]));
+		const score = included && ownScore !== null ? Math.max(ownScore, childScore) : shownChildren.length ? childScore : null;
 		if (score === null) continue;
+		// A course's activity is its newest session's, so active courses stay on top.
+		const activity = [session, ...shownChildren].reduce((a, b) => b.updatedAt > a.updatedAt ? b : a);
 		const list = sessionsByFolder.get(parent) ?? [];
-		list.push({ type: "session", session, score });
+		list.push({ type: "session", session: activity === session ? session : { ...session, updatedAt: activity.updatedAt }, score,
+			...(nestedBy.has(session.id) ? { nested: shownChildren } : {}) });
 		sessionsByFolder.set(parent, list);
 	}
 	const activityOf = (node: SessionTreeNode<T>) => node.type === "session" ? node.session.updatedAt : node.activity;
@@ -96,7 +117,9 @@ export function buildSessionTree<T extends SidebarSession>(
 }
 
 export type SessionTreeRow<T extends SidebarSession> =
-	| { type: "session"; session: T; depth: number }
+	/** `course`: the row has nested children (open = they are shown below it).
+	 *  `nestedIn`: the row is a course child, shown under that course. */
+	| { type: "session"; session: T; depth: number; course?: { open: boolean; count: number }; nestedIn?: string }
 	| { type: "folder"; folder: SourceFolder; depth: number; open: boolean; hasChildren: boolean };
 
 /** Flatten for rendering/keyboard walking: closed folders hide their contents. */
@@ -105,12 +128,21 @@ export function flattenSessionTree<T extends SidebarSession>(
 	isOpen: (folderId: string) => boolean,
 	depth = 0,
 	rows: SessionTreeRow<T>[] = [],
+	isCourseOpen: (courseId: string) => boolean = () => true,
 ): SessionTreeRow<T>[] {
 	for (const node of nodes) {
-		if (node.type === "session") { rows.push({ type: "session", session: node.session, depth }); continue; }
+		if (node.type === "session") {
+			if (!node.nested) { rows.push({ type: "session", session: node.session, depth }); continue; }
+			const open = isCourseOpen(node.session.id);
+			rows.push({ type: "session", session: node.session, depth, course: { open, count: node.nested.length } });
+			// Children read newest first under their course.
+			if (open) for (const child of [...node.nested].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)))
+				rows.push({ type: "session", session: child, depth: depth + 1, nestedIn: node.session.id });
+			continue;
+		}
 		const open = isOpen(node.folder.id);
 		rows.push({ type: "folder", folder: node.folder, depth, open, hasChildren: node.children.length > 0 });
-		if (open) flattenSessionTree(node.children, isOpen, depth + 1, rows);
+		if (open) flattenSessionTree(node.children, isOpen, depth + 1, rows, isCourseOpen);
 	}
 	return rows;
 }

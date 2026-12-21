@@ -189,6 +189,7 @@ describe("the source-derived segment list", () => {
 				"shared/30-learner-files.md",
 				"shared/35-side-conversations.md",
 				"shared/40-formatting.md",
+				"shared/45-course-child.md",
 			],
 		);
 		assert.equal(teacher.some((s) => s.path === "teacher/05-method.md"), true);
@@ -257,10 +258,11 @@ describe("composeInstructions: override honoring + the byte-identical source pat
 		// fragments + the shared/ appendix (the 2026-09-27 reorder),
 		// trimmed, empties dropped, joined with the separator.
 		const oldLoader = (kind: "prober" | "teacher") => {
+			// The course-session fragment composes only into course children.
 			const fragmentsOf = (dir: string) =>
 				fs
 					.readdirSync(dir)
-					.filter((f) => /^\d+-[\w.-]+\.md$/.test(f))
+					.filter((f) => /^\d+-[\w.-]+\.md$/.test(f) && f !== "45-course-child.md")
 					.sort()
 					.map((f) => fs.readFileSync(path.join(dir, f), "utf-8").trim())
 					.filter(Boolean);
@@ -439,6 +441,7 @@ describe("Practice settings API and effective prompt loading", () => {
 			"practice/00-base.md", "practice/10-doctrine.md",
 			"shared/10-voice.md", "shared/15-accuracy.md", "shared/16-mental-model.md", "shared/17-learning-evidence.md",
 			"shared/18-saved-session-evidence.md", "shared/35-side-conversations.md", "shared/40-formatting.md",
+			"shared/45-course-child.md",
 		]);
 		assert.ok(!view.practice.some((s: { path: string }) => s.path === "system-prompt.md"));
 	});
@@ -461,7 +464,7 @@ describe("Practice settings API and effective prompt loading", () => {
 				const row = view.practice.find((s: { path: string }) => s.path === segment);
 				assert.equal(row.enabled, on);
 				assert.equal(row.overrideText, text);
-				const expected = effectivePromptSegments("practice", {}).filter(s => s.path !== "shared/18-saved-session-evidence.md")
+				const expected = effectivePromptSegments("practice", {}).filter(s => s.path !== "shared/18-saved-session-evidence.md" && s.path !== "shared/45-course-child.md")
 					.map((s) => (on && s.path === segment ? text : s.sourceText).trim()).filter(Boolean).join("\n\n---\n\n");
 				assert.equal(loaded(), expected, "actual composed instructions replace exactly one source fragment");
 				for (const kind of ["teacher", "prober"] as const) {

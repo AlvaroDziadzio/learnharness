@@ -25,7 +25,7 @@ export default async function NewSessionPage({
 	const record = readSettingsRecord();
 	return (
 		<ComposerModelDisplay seed={firstComposerModel(record?.models)}>
-			<NewSession initialConfigured={slotsConfigured(record?.models)} mode={mode === "practice" ? "practice" : "teach"} />
+			<NewSession initialConfigured={slotsConfigured(record?.models)} mode={mode === "practice" || mode === "course" ? mode : "teach"} />
 		</ComposerModelDisplay>
 	);
 }

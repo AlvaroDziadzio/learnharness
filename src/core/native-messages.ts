@@ -76,6 +76,10 @@ export interface LhMarkerMessage {
 	role: "custom";
 	customType:
 		| "graph-context"
+		| "course-brief"
+		| "course-report"
+		| "course-guidance"
+		| "course-return"
 		| "probe-handoff"
 		| "subagent-steer"
 		| "subagent-abort"
@@ -153,7 +157,9 @@ export function isSideQuestionMarker(m: LhMessage | AgentMessage | undefined): b
 export function isNeutralTailMarker(m: LhMessage | AgentMessage | undefined): boolean {
 	if ((m as { role?: string } | undefined)?.role !== "custom") return false;
 	const type = (m as LhMarkerMessage).customType;
-	return type === "side-question" || type === "side-question-told" || type === "compaction" || type === "plan-block";
+	// Course reports and guidance land quietly (server/courses.ts): no fold may react to them.
+	return type === "side-question" || type === "side-question-told" || type === "compaction" || type === "plan-block" ||
+		type === "course-report" || type === "course-guidance";
 }
 
 function tailIgnoringNeutralMarkers<T>(messages: readonly T[]): readonly T[] {
@@ -964,7 +970,24 @@ export function probeDoneResultIds(messages: readonly LhMessage[]): Set<string> 
 /** The probe→teach construction seam (chat-handler and the tool guard):
  *  only a concluded call plus a matching successful result means teach. */
 export function hasProbeDone(messages: readonly LhMessage[]): boolean {
-	return probeDoneResultIds(messages).size > 0;
+	return probeSkippedByBrief(messages) || probeDoneResultIds(messages).size > 0;
+}
+
+/** A course child whose brief says `probe: false` starts at the teacher:
+ *  the brief stands in for the probe (core/course.ts). */
+export function probeSkippedByBrief(messages: readonly LhMessage[]): boolean {
+	const first = messages[0];
+	return first?.role === "custom" && first.customType === "course-brief" &&
+		(first.details as { probe?: unknown } | null)?.probe === false;
+}
+
+/** Does a course child still owe its tutor-first opening? True when
+ *  message 0 is the course brief and no conversation exists yet; the client
+ *  then sends {type:"open"} (the server rechecks it). */
+export function openingOwed(messages: readonly LhMessage[]): boolean {
+	const first = messages[0];
+	return first?.role === "custom" && first.customType === "course-brief" &&
+		!messages.some((m) => m.role === "user" || m.role === "assistant");
 }
 
 /** Every toolResult id in the record — answer-event validation (the call
@@ -1032,8 +1055,9 @@ export function nativeInputCause(message: AgentMessage, history: readonly AgentM
 	if (message.role === "system" || message.role === "assistant") return "neutral";
 	if (message.role === "custom") {
 		if (["probe-handoff", "subagent-steer", "subagent-abort"].includes(message.customType)) return "automatic";
-		if (["practice-thinking", "plugin-problem-submission", "practice-next"].includes(message.customType)) return "learner";
-		return ["graph-context", "plan-block", "problem-dismissed", "compaction", "side-question", "side-question-told"].includes(message.customType) ? "neutral" : "unrecognizable";
+		// "Back to course" is the learner's click; it authorizes the parent's reply.
+		if (["practice-thinking", "plugin-problem-submission", "practice-next", "course-return"].includes(message.customType)) return "learner";
+		return ["graph-context", "course-brief", "course-report", "course-guidance", "plan-block", "problem-dismissed", "compaction", "side-question", "side-question-told"].includes(message.customType) ? "neutral" : "unrecognizable";
 	}
 	if (message.role === "toolResult") {
 		const pluginAnswer = readPluginQuestionAnswer(message.details);

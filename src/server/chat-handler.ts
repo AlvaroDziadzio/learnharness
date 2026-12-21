@@ -1,5 +1,6 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import {
+	createCourseAgent,
 	createPracticeAgent,
 	createProberAgent,
 	createTeacherAgent,
@@ -54,6 +55,7 @@ import { modelsNotConfigured, providerKeyMissing as providerKeyMissingEnvelope, 
 import { beginTurn, endTurn, isTurnRunning } from "./turn-liveness.ts";
 import { claimPreparingTurn, type TurnPreparation } from "./turn-preparation.ts";
 import { applyParkedDismissal } from "./dismissal-park.ts";
+import { deliverQuietly, ensureReturnReport } from "./courses.ts";
 import { sideConversationEntries } from "../core/side-chat.ts";
 import { sideChats, type SideChatService } from "./side-chat.ts";
 import { savedSessionMemory } from "./session-query/evidence.ts";
@@ -301,6 +303,14 @@ export async function handleChatInput(
 	}
 	let record = initialRecord;
 
+	// The course parent's return turn waits for the report it awaits (written
+	// hidden on "Back to course"), before any turn claims the chat — a claimed
+	// chat would park the report until this very turn settled.
+	if (input.type === "return" && record.kind === "course" && !isTurnRunning(chatId)) {
+		await ensureReturnReport(chatId);
+		record = stores.chatStore.getChat(chatId) ?? record;
+	}
+
 	const capturedSession = { createdAt: record.createdAt, kind: record.kind };
 	const freshSubmission = input.type === "text" || input.type === "thinking" || input.type === "answer" || input.type === "plugin-question-answer" || input.type === "plugin-problem-submission";
 	const nativePoseAdmission = (candidate: typeof record) => {
@@ -340,6 +350,18 @@ export async function handleChatInput(
 			const host = await getPluginHost();
 			questionResolver = (pluginId, typeId, version) => host.resolveQuestionType(pluginId, typeId, version);
 		} catch { return Response.json({ error: "Question unavailable" }, { status: 400 }); }
+	}
+
+	// A tutor-first opening or a course return runs at most once: refuse a
+	// second one before any catalog, compaction or turn effects (the persist
+	// path rechecks it).
+	if (input.type === "open" || input.type === "return") {
+		try { inputAppends(record, input); }
+		catch (err) {
+			if (err instanceof ChatInputError) return Response.json({ error: err.message }, { status: 400 });
+			throw err;
+		}
+		if (isTurnRunning(chatId)) return Response.json({ error: "This session is already running a turn" }, { status: 400 });
 	}
 
 	// Refuse an ineligible Retry before catalog refresh, compaction, or any
@@ -453,7 +475,7 @@ export async function handleChatInput(
 	const modelIdForCompaction = `${conversationEngine.model.provider}:${conversationEngine.model.id}`;
 	const contextWindow = catalogContextLimits().get(modelIdForCompaction);
 	const thresholdTokens = effectiveThresholdTokens(effective.compaction?.thresholdTokens, contextWindow);
-	const systemPromptTokens = Math.ceil(composeInstructions(record.kind === "practice" ? "practice" : "teacher",
+	const systemPromptTokens = Math.ceil(composeInstructions(record.kind === "practice" || record.kind === "course" ? record.kind : "teacher",
 		undefined, effective.agent.tools[QUERY_SESSIONS_TOOL] !== false).length / 4);
 	const estimateModel = effective.compaction.includeReasoning ? conversationEngine.model : undefined;
 	const nativeConversation = !buildAgent && conversation.provider === ANTIGRAVITY_PROVIDER;
@@ -494,7 +516,7 @@ export async function handleChatInput(
 			engine: compactionEngine,
 			canStart: () => !isTurnRunning(chatId) && connectionBackgroundAllowed(conversation.provider),
 			modelId: modelIdForCompaction,
-			kind: record.kind === "practice" ? "practice" : hasProbeDone(record.messages) ? "teach" : "probe",
+			kind: record.kind === "practice" ? "practice" : record.kind === "course" || hasProbeDone(record.messages) ? "teach" : "probe",
 			includeReasoning: effective.compaction.includeReasoning,
 			thresholdTokens,
 			systemPromptTokens,
@@ -799,7 +821,7 @@ export async function handleChatInput(
 		// Retry/Continue already have their runnable input on disk. Keep the
 		// restored tail, including its whole tool-result batch, in current input.
 		const boundary = generatedCall >= 0 ? savedCount + generatedCall + 1
-			: input.type === "retry" || input.type === "continue" ? agentMessages.findLastIndex(message => message.role === "assistant") + 1
+			: input.type === "retry" || input.type === "continue" || input.type === "open" || input.type === "return" ? agentMessages.findLastIndex(message => message.role === "assistant") + 1
 			: savedCount;
 		return agentMessages.slice(0, boundary).filter(message => (message as { role: string }).role !== "system").length;
 	};
@@ -885,6 +907,8 @@ export async function handleChatInput(
 		// point as the tool delta — the agent layer composes the system
 		// prompt fresh per turn, swapping in any enabled override segments.
 		promptSwitches: effective.agent.prompts,
+		// Course children: the report tool and the course-session prompt.
+		...(record.parent ? { courseChild: { chatId, chatStore: stores.chatStore, deliver: deliverQuietly } } : {}),
 	};
 	// PRACTICE BRANCH (owner design, 2026-10-04): a kind:"practice"
 	// session builds the practitioner from turn 1 — no prober→teacher
@@ -893,6 +917,18 @@ export async function handleChatInput(
 	// uniform across kinds).
 	const constructed: TeachingAgent = buildAgent
 		? buildAgent({ ...agentOpts, teaching })
+		// COURSE BRANCH: a course parent runs the course agent from turn 1.
+		: record.kind === "course"
+			? createCourseAgent(
+					{
+						chatId,
+						chatStore: stores.chatStore,
+						graphNodes: () => stores.graphStore.readNodes(),
+						deliver: deliverQuietly,
+						...(graphToolsEnabled(effective) ? { graph: { chatStore: stores.chatStore, graphStore: stores.graphStore } } : {}),
+					},
+					agentOpts,
+				)
 		: record.kind === "practice"
 			? createPracticeAgent(
 					{
@@ -1058,8 +1094,9 @@ export async function handleChatInput(
 				// extraction, its auditor — dies with the master switch.
 				// PRACTICE (owner, 2026-10-04): practice sessions write nothing —
 				// no extraction, no graph, no coverage (v1: the session itself
-				// is the deliverable).
-				if ((!requestCycle || requestCycle.dispatched) && record.kind !== "practice" && extractionEnabled(effective.graph)) {
+				// is the deliverable). COURSE parents only plan — their talk
+				// is not material for the map either.
+				if ((!requestCycle || requestCycle.dispatched) && record.kind !== "practice" && record.kind !== "course" && extractionEnabled(effective.graph)) {
 					// Fresh per-turn read of the graph section's chunk budget
 					// (extraction-UX redesign, 2026-09-24): the trigger compares
 					// against it and the pipeline's batches share it.
@@ -1118,13 +1155,13 @@ export async function handleChatInput(
 							engine: kickEngine,
 							canStart: () => !isTurnRunning(chatId) && connectionBackgroundAllowed(spec.provider),
 							modelId: kickModelId,
-							kind: freshRecord.kind === "practice" ? "practice" : hasProbeDone(freshRecord.messages) ? "teach" : "probe",
+							kind: freshRecord.kind === "practice" ? "practice" : freshRecord.kind === "course" || hasProbeDone(freshRecord.messages) ? "teach" : "probe",
 							includeReasoning: fresh.compaction.includeReasoning,
 							thresholdTokens: effectiveThresholdTokens(
 								fresh.compaction?.thresholdTokens,
 								catalogContextLimits().get(kickModelId),
 							),
-							systemPromptTokens: Math.ceil(composeInstructions(freshRecord.kind === "practice" ? "practice" : "teacher",
+							systemPromptTokens: Math.ceil(composeInstructions(freshRecord.kind === "practice" || freshRecord.kind === "course" ? freshRecord.kind : "teacher",
 								undefined, fresh.agent.tools[QUERY_SESSIONS_TOOL] !== false).length / 4),
 						};
 					}, chatId);

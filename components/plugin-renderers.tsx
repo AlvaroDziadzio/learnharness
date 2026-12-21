@@ -4,7 +4,7 @@ import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from
 import { QUESTION_TOOLS, type ArtifactPartProps, type LhViewPart, type PluginCodeBlockProps, type PluginToolRenderProps } from "@/src/core";
 import { usePlugins } from "@/components/plugins";
 import { type CodeBlockRegistration, type PluginSnapshot, type ToolRendererRegistration, type PluginMount } from "@/components/plugin-manager";
-import { artifactRenderers, artifactTranscriptEntryKind, artifactTranscriptKind, showsSettledArtifact } from "@/components/artifacts";
+import { artifactRenderers, artifactTranscriptEntryKind, artifactTranscriptKind, HIDDEN_TOOLS, showsSettledArtifact } from "@/components/artifacts";
 import { LiveToolCard } from "@/components/artifacts/live-tool-card";
 import { ToolCallCard } from "@/components/artifacts/tool-call-card";
 import { DispatchCard } from "@/components/artifacts/dispatch-card";
@@ -16,7 +16,7 @@ export const BUILTIN_MERMAID_LANGUAGE = "mermaid";
 /** Only actual exclusive presentation claims: not every backend/internal tool.
  * A function avoids eager access across the existing artifact/chat module cycle. */
 export function reservedToolRendererNames(): string[] {
-	return [...new Set([...Object.keys(artifactRenderers), ...QUESTION_TOOLS, "plan_init"])];
+	return [...new Set([...Object.keys(artifactRenderers), ...QUESTION_TOOLS, ...HIDDEN_TOOLS])];
 }
 
 function RendererMount({ registration, mount, label, fallback, corner, markdown }: {
@@ -121,7 +121,7 @@ function isToolState(state: unknown): state is PluginToolRenderProps["state"] {
 function builtinToolPresentation(part: LhViewPart) {
 	const toolName = part.type.slice("tool-".length);
 	const Builtin = Object.hasOwn(artifactRenderers, toolName) ? artifactRenderers[toolName] : undefined;
-	const reserved = Builtin || toolName === "plan_init" || (QUESTION_TOOLS as readonly string[]).includes(toolName);
+	const reserved = Builtin || HIDDEN_TOOLS.has(toolName) || (QUESTION_TOOLS as readonly string[]).includes(toolName);
 	if (!reserved) return;
 	const visiblySettled = Builtin && showsSettledArtifact(Builtin, part);
 	const kind = visiblySettled ? artifactTranscriptKind(Builtin) : null;

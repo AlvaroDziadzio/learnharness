@@ -15,7 +15,7 @@ import {
 import { CUSTOM_PROVIDER } from "../core/auth-keys.ts";
 import { PATHS } from "../../config.ts";
 import { APP_IDENTITY, piEngineFor, type PiEngine } from "./models.ts";
-import { effectivePromptSegments, SAVED_SESSION_EVIDENCE_SEGMENT } from "./prompt-segments.ts";
+import { COURSE_CHILD_SEGMENT, effectivePromptSegments, SAVED_SESSION_EVIDENCE_SEGMENT } from "./prompt-segments.ts";
 import {
 	askUserQuestionTool,
 	createProberTools,
@@ -24,6 +24,8 @@ import {
 	type ProberToolContext,
 	type TeacherToolContext,
 } from "./tools.ts";
+import { courseChildTools, courseTools, type CourseChildToolContext, type CourseToolContext } from "./tools/course.ts";
+import { courseGraphTools, type GraphToolContext } from "./tools/graph.ts";
 import { practiceTools, createPracticeGate, type PracticeGate, type PracticeToolContext } from "./tools/practice.ts";
 import { pluginProblemTools, isPluginProblemPoseAcknowledgment, type NativePluginProblemContribution } from "./plugin-problem-tools.ts";
 import { healToolRecord, withArgumentHeal } from "./tools/heal.ts";
@@ -37,6 +39,7 @@ import { quizInputObject, quizInputProblems } from "../core/question-core.ts";
 import { QUERY_SESSIONS_TOOL, QUESTION_TOOLS, TOGGLEABLE_TOOLS, type EnabledTools } from "../core/pending.ts";
 import type { PluginToolContext } from "../core/plugins.ts";
 import { toLlmMessages, nativeInputCause, PRACTICE_PROBLEM_TOOL } from "../core/native-messages.ts";
+import { COURSE_TOOL, REPORT_TOOL } from "../core/course.ts";
 import type { ChatGPTRequestCycle } from "./chatgpt-request-cycle.ts";
 import { usageWasAdmitted } from "./subscription-request-cycle.ts";
 import { PluginQuestionLedger, type NativePluginQuestionContribution } from "./plugin-question-tools.ts";
@@ -67,13 +70,14 @@ import { PluginQuestionLedger, type NativePluginQuestionContribution } from "./p
 
 /** Which agent's prompt directory to compose. Practice (2026-10-04)
  *  composes ONLY its own directory — see prompt-segments.ts. */
-export type AgentKind = "prober" | "teacher" | "practice";
+export type AgentKind = "prober" | "teacher" | "practice" | "course";
 
 /** Reserve conversation builtins even when role/mechanics/settings gates hide them.
  * New builtin names must join this catalog; actual turn tools are reserved too. */
 export const CONVERSATION_TOOL_NAMES = Object.freeze([
 	...QUESTION_TOOLS, ...TOGGLEABLE_TOOLS, QUERY_SESSIONS_TOOL, GREP_SESSIONS_TOOL, "probe_done", "read", "ls", "find", "grep",
 	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", sendToUserTool.name,
+	...Object.values(COURSE_TOOL), REPORT_TOOL,
 ] as const);
 
 // P2 (2026-09-19): segment discovery + override resolution live in ONE
@@ -83,10 +87,11 @@ export const CONVERSATION_TOOL_NAMES = Object.freeze([
 
 /** Compose source/override segments in discovery order. Tool-gated doctrine
  * follows actual registration, including any override at that segment key. */
-export function composeInstructions(kind: AgentKind, switches?: Record<string, boolean>, hasSessionMemory = false): string {
+export function composeInstructions(kind: AgentKind, switches?: Record<string, boolean>, hasSessionMemory = false, courseChild = false): string {
 	const segments = effectivePromptSegments(kind, switches ?? {});
 	return segments
 		.filter(segment => hasSessionMemory || segment.path !== SAVED_SESSION_EVIDENCE_SEGMENT)
+		.filter(segment => courseChild || segment.path !== COURSE_CHILD_SEGMENT)
 		.map((s) => (s.enabled ? s.overrideText! : s.sourceText))
 		.map((t) => t.trim())
 		.filter(Boolean)
@@ -99,6 +104,7 @@ const composedInstructions: Record<AgentKind, string> = {
 	prober: composeInstructions("prober"),
 	teacher: composeInstructions("teacher"),
 	practice: composeInstructions("practice"),
+	course: composeInstructions("course"),
 };
 
 // Money channel (wave 4): the chat-handler passes a per-turn collector;
@@ -151,6 +157,9 @@ export interface AgentBuildOptions {
 	 *  fresh per turn, honoring enabled overrides (switch on + file
 	 *  exists); absent → the cached pure-source composition. */
 	promptSwitches?: Record<string, boolean>;
+	/** Course children only: the report tool and the course-session prompt
+	 *  fragment join the session's own agent. */
+	courseChild?: CourseChildToolContext;
 	/** Native conversation identity: the existing persisted chat id, reused
 	 * across reconstructed prober, teacher, and practice Agents.
 	 * Debug: when set AND LH_PROVIDER_EVENTS=1, raw provider stream events
@@ -333,12 +342,17 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 			? [withArgumentHeal(sendToUserTool)]
 			: []),
 		...(memory ? [createQuerySessionsTool(memory.query), createGrepSessionsTool(memory.grep)] : []),
+		...(opts.tools === undefined && opts.courseChild ? Object.values(courseChildTools(opts.courseChild)) : []),
 	];
-	const composedPrompt = opts.promptSwitches || memory
-		? composeInstructions(kind, opts.promptSwitches, !!memory)
+	const courseChild = opts.tools === undefined && !!opts.courseChild;
+	const composedPrompt = opts.promptSwitches || memory || courseChild
+		? composeInstructions(kind, opts.promptSwitches, !!memory, courseChild)
 		: composedInstructions[kind]!;
-	const builtinPrompt = narrationGuard ? `${composedPrompt}\n\n---\n\n${SEND_TO_USER_DELIVERY_RULE}` : composedPrompt;
-	const contributions = opts.tools === undefined && opts.chatId && opts.pluginContributions
+	// The course teacher gets the delivery rule with the tool (no question guard).
+	const deliveryRule = narrationGuard || (kind === "course" && sendToUserApplies(kind, engine.model, opts.tools !== undefined));
+	const builtinPrompt = deliveryRule ? `${composedPrompt}\n\n---\n\n${SEND_TO_USER_DELIVERY_RULE}` : composedPrompt;
+	// Plugins extend tutoring agents; the course agent takes no contributions.
+	const contributions = opts.tools === undefined && opts.chatId && opts.pluginContributions && kind !== "course"
 		? opts.pluginContributions({ chatId: opts.chatId, agent: kind }, [...CONVERSATION_TOOL_NAMES, ...builtinTools.map(tool => tool.name)])
 		: undefined;
 	const questionLedger = contributions?.questionTypes?.length && opts.chatId
@@ -533,8 +547,21 @@ export function createPracticeAgent(ctx: PracticeToolContext, opts: AgentBuildOp
 	return baseAgentOptions("practice", opts, Object.values(practiceTools(ctx, gate)), undefined, { gate, graphNodes: ctx.graphNodes });
 }
 
+/**
+ * THE COURSE AGENT (docs/courses-implementation-plan.md): a course parent's
+ * agent from turn 1. It plans, writes briefs and reads reports; it never
+ * teaches, so it has no question, plan-tree or practice tools — the course
+ * tools (tools/course.ts) and, behind the graph-tools gate, the map readers.
+ */
+export function createCourseAgent(ctx: CourseToolContext & { graph?: GraphToolContext }, opts: AgentBuildOptions = {}) {
+	if (opts.tools !== undefined) return baseAgentOptions("course", opts, Object.values(opts.tools));
+	const tools = { ...courseTools(ctx), ...(ctx.graph ? courseGraphTools(ctx.graph) : {}) };
+	return baseAgentOptions("course", opts, Object.values(tools));
+}
+
 export type ProberAgent = ReturnType<typeof createProberAgent>;
 export type TeacherAgent = ReturnType<typeof createTeacherAgent>;
 export type PracticeAgent = ReturnType<typeof createPracticeAgent>;
-export type TeachingAgent = ProberAgent | TeacherAgent | PracticeAgent;
+export type CourseAgent = ReturnType<typeof createCourseAgent>;
+export type TeachingAgent = ProberAgent | TeacherAgent | PracticeAgent | CourseAgent;
 

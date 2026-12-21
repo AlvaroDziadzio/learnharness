@@ -207,3 +207,33 @@ export function prepareAuditorReview(ctx: GraphToolContext, propositions: readon
 	};
 	return { initialCandidates, tools };
 }
+
+// ─── the course agent's graph tools ──────────────────────────────────────────
+
+/**
+ * THE COURSE AGENT'S MAP READERS: the prober's session index, and a
+ * proposition listing WITH ids and statements — offer_lesson attaches
+ * propositions to a child's brief by id, so the course agent must see them.
+ * Same settings gate as the prober's (graphToolsEnabled at the root).
+ */
+export function courseGraphTools(ctx: GraphToolContext): Record<string, AgentTool<any>> {
+	const deps = { chatStore: ctx.chatStore, graphStore: ctx.graphStore };
+	return {
+		list_sessions: proberGraphTools(ctx).list_sessions!,
+		list_propositions: {
+			name: "list_propositions",
+			label: "list_propositions",
+			description:
+				"List the propositions first recorded in the knowledge graph from one session (an id from list_sessions), with their ids and statements. " +
+				"Use the ids with offer_lesson's propositionIds. Coverage, not a record of learner mastery.",
+			parameters: listPropositionsInput,
+			execute: serverExecute("list_propositions", listPropositionsInput, async ({ session }): Promise<string> => {
+				const propositions = graphSessionPropositions(deps, session);
+				if (propositions.length === 0) return `No propositions born in session "${session}". Call list_sessions for the current ids.`;
+				const nodes = new Map(getGraph(deps.graphStore).nodes.map((n) => [n.id, n]));
+				const lines = propositions.map((p) => `- ${p.nodeId} :: ${p.name}: ${nodes.get(p.nodeId)?.statement ?? "(unknown)"}`);
+				return `${propositions.length} proposition(s) born in this session:\n${lines.join("\n")}`;
+			}),
+		},
+	};
+}

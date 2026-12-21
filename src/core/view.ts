@@ -42,6 +42,7 @@ import { QUESTION_TOOLS } from "./pending.ts";
 import type { SubagentArtifactData, SubagentResultMeta } from "./contracts/jobs.ts";
 import type { PlanBlockData } from "./contracts/chat.ts";
 import { withTranscriptViewSource as sourced } from "./transcript-view-source.ts";
+import { returnReportLanded, type CourseReturnDetails } from "./course.ts";
 
 /** One projected transcript part consumed by host renderers and phase/input
  * scanners. type selects the part vocabulary; common fields are optional
@@ -215,7 +216,11 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 
 		if (role === "custom") {
 			const before = out.length;
-			projectMarker(m as LhMarkerMessage, mi, out);
+			// "Back to course": the waiting card reads whether its awaited report landed.
+			if ((m as LhMarkerMessage).customType === "course-return") {
+				const details = (m as LhMarkerMessage).details as CourseReturnDetails;
+				out.push({ id: m.id, role: "user", parts: [{ type: "data-course-return", id: `cr_${m.id}`, data: { ...details, reportLanded: returnReportLanded(messages, details.returnId) } }] });
+			} else projectMarker(m as LhMarkerMessage, mi, out);
 			if (out.length > before) sourced(out[before]!, m, mi);
 			continue;
 		}
@@ -422,6 +427,17 @@ function projectMarker(marker: LhMarkerMessage, messageIndex: number, out: LhVie
 				id: marker.id,
 				role: "user",
 				parts: [{ type: "data-graph-context", id: `gc_${marker.id}`, data: marker.details }],
+			});
+			return;
+		}
+		case "course-brief":
+		case "course-report":
+		case "course-guidance": {
+			// Course scaffolding (core/course.ts): user-side cards, never bubbles.
+			out.push({
+				id: marker.id,
+				role: "user",
+				parts: [{ type: `data-${marker.customType}`, id: `${marker.customType}_${marker.id}`, data: marker.details }],
 			});
 			return;
 		}

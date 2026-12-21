@@ -18,6 +18,8 @@ import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import {
 	ANTIGRAVITY_PROVIDER,
 	needsContinuation,
+	openingOwed,
+	owedReturnOf,
 	activeProblemOf,
 	activeProblemOccurrenceOf,
 	pendingQuestionOf,
@@ -988,7 +990,7 @@ export class SessionModel {
 				return refused();
 			}
 		}
-		if (input.type !== "continue") this.automaticContinuationBlocked = false;
+		if (input.type !== "continue" && input.type !== "open" && input.type !== "return") this.automaticContinuationBlocked = false;
 		// The optimistic appends — exactly the messages the server's
 		// write-ahead will persist (inputAppends), with LOCAL ids so
 		// adoption can tell them from the record's absorbed copies.
@@ -1327,9 +1329,12 @@ export class SessionModel {
 	/** Automatic mount/sync continuation is never permission to retry a
 	 * failed turn. Read current model truth, not a stale React closure. */
 	async continueIfOwed(record: readonly LhMessage[]): Promise<void> {
-		if (this.readyRef && !this.automaticContinuationBlocked && this.getState().error === null && needsContinuation(record)) {
-			await this.send({ type: "continue" });
-		}
+		if (!this.readyRef || this.automaticContinuationBlocked || this.getState().error !== null) return;
+		// A course child opens with its tutor speaking first; a course parent
+		// replies once after "Back to course" (the server waits for the report).
+		if (openingOwed(record)) await this.send({ type: "open" });
+		else if (owedReturnOf(record)) await this.send({ type: "return" });
+		else if (needsContinuation(record)) await this.send({ type: "continue" });
 	}
 
 	/** The mount/sync continuation fold (native-messages.ts). */
