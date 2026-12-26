@@ -481,6 +481,37 @@ test("a harness tool called by its bare name is left to the CLI, and the prefixe
 	await assertCleanedUp(getOnlyCall(calls));
 });
 
+// A tool switched off mid-session (quiz → explain) is still in the history,
+// so the model may call it; the CLI refuses it, sometimes before the message
+// has finished streaming. The model then retries with a declared tool.
+for (const early of [true, false]) test(`a refused call to an undeclared tool lets the model retry (refusal ${early ? "before" : "after"} message_stop)`, async (t) => {
+	const undeclared: ToolUse = { id: `toolu_undeclared_${early}`, name: "quiz", arguments: { question: "q" } };
+	const retry: ToolUse = { id: `toolu_declared_retry_${early}`, name: "read", arguments: { path: "a" } };
+	const message = toToolUseMessage([undeclared]);
+	const refusal = rejectBareCall({ ...undeclared, name: "mcp__learnharness__quiz" });
+	const { runClaude, calls } = createFakeRun(t, [
+		...(early ? [...message.slice(0, -2), refusal, ...message.slice(-2)] : [...message, refusal]),
+		...toToolUseMessage([retry]),
+		callTool(retry),
+		REPLY,
+	]);
+	const streamFunction = createClaudeCodeStreamFunction(runClaude);
+	const toolMessage = await runTurn(streamFunction, [HI]);
+
+	assert.deepEqual(toolMessage.content, [{ type: "toolCall", id: retry.id, name: "read", arguments: { path: "a" } }]);
+	const reply = await runTurn(streamFunction, [HI, toolMessage, toToolResult(retry, "contents of a")]);
+	assert.equal(getText(reply), "contents of a");
+	await assertCleanedUp(getOnlyCall(calls));
+});
+
+test("a declared tool refused before message_stop still fails the turn", async (t) => {
+	const read: ToolUse = { id: "toolu_declared_refused_early", name: "read", arguments: { path: "a" } };
+	const message = toToolUseMessage([read]);
+	const { events, calls } = await runScenario(t, [...message.slice(0, -2), rejectBareCall({ ...read, name: "mcp__learnharness__read" }), ...message.slice(-2), HOLD]);
+	assert.match(getErrorMessage(events) ?? "", /refused.*before MCP admission/);
+	await assertCleanedUp(getOnlyCall(calls));
+});
+
 test("a bare harness call beside a prefixed one admits only the prefixed call", async (t) => {
 	const bare: ToolUse = { id: "toolu_bare_mixed", name: "read", arguments: { path: "b" } };
 	const prefixed: ToolUse = { id: "toolu_prefixed_mixed", name: "read", arguments: { path: "a" } };

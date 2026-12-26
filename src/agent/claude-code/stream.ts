@@ -190,6 +190,8 @@ class ClaudeTurn {
 	skippedBareCall = false;
 	/** The current message called a harness tool with input that is not JSON; the CLI rejects that call itself. */
 	skippedUnparsedCall = false;
+	/** The CLI refused one of the current message's calls to a tool this turn does not declare. */
+	skippedRefusedCall = false;
 	/** The CLI abandoned the last message and has not started its retry yet. */
 	awaitingRetry = false;
 	started = false;
@@ -219,6 +221,7 @@ class ClaudeTurn {
 				this.messageOpen = true;
 				this.skippedBareCall = false;
 				this.skippedUnparsedCall = false;
+				this.skippedRefusedCall = false;
 				this.awaitingRetry = false;
 				this.refusalDetails = undefined;
 				this.messageStart = {
@@ -328,6 +331,18 @@ class ClaudeTurn {
 	get waitingForAdmission(): boolean { return !this.finished && this.output.stopReason === "toolUse"; }
 
 	getIntents(): ToolCall[] { return this.intents; }
+
+	isDeclared(name: string): boolean { return this.harnessToolNames.has(name); }
+
+	/** Forget calls the CLI refused for naming a tool this turn does not
+	 *  declare (a quizzing tool switched in settings mid-session): they never
+	 *  reach MCP, and the model retries after reading the CLI's error. */
+	dropIntents(ids: ReadonlySet<string>): void {
+		const kept = this.intents.filter((call) => !ids.has(call.id));
+		if (kept.length === this.intents.length) return;
+		this.intents.splice(0, this.intents.length, ...kept);
+		this.skippedRefusedCall = true;
+	}
 
 	getMessage(): AssistantMessage { return this.output; }
 
@@ -553,6 +568,8 @@ class ClaudeProcess implements LiveProcess {
 	private sourceComplete = false;
 	private admitted: PendingToolCall[] = [];
 	private readonly cancelledIds = new Set<string>();
+	/** Calls the CLI answered itself, before any MCP request. */
+	private readonly refusedIds = new Set<string>();
 	private pendingError: string | undefined;
 	private contextWindow: number | undefined;
 	private contextProbe: ContextWindowProbe | undefined;
@@ -566,6 +583,8 @@ class ClaudeProcess implements LiveProcess {
 		readonly sessionId: string | undefined,
 		private readonly configuration: unknown,
 		private conversation: unknown[],
+		/** Debug recorder (LH_PROVIDER_EVENTS): every raw CLI stdout event. */
+		private readonly observe?: (event: unknown) => void,
 	) {}
 
 	start(stdinLine: string, signal: AbortSignal | undefined): void {
@@ -725,13 +744,17 @@ class ClaudeProcess implements LiveProcess {
 
 	private handleLine(line: string): void {
 		if (this.stopping || !line.trim()) return;
-		if (this.contextProbe?.handle(JSON.parse(line))) return;
+		const raw = JSON.parse(line);
+		try { this.observe?.(raw); } catch { /* the recorder never takes a run down */ }
+		if (this.contextProbe?.handle(raw)) return;
 		const event = parseCliLine(line);
 		if (!event) return;
 		if (event.type === "toolResults") {
-			if (event.ids.some((id) => this.sourceCalls.some((call) => call.id === id))) {
-				this.fail("claude CLI refused a harness tool call before MCP admission");
-			}
+			// The CLI answered a call itself, before MCP saw it. The answer can
+			// arrive before the message that made the call has finished
+			// streaming, so remember it until the batch is known.
+			for (const id of event.ids) this.refusedIds.add(id);
+			if (this.sourceCalls.some((call) => this.refusedIds.has(call.id))) this.settleRefusals();
 			return;
 		}
 		// Moving on before held calls were answered means the CLI did not
@@ -748,9 +771,10 @@ class ClaudeProcess implements LiveProcess {
 		this.turn.handle(event);
 		if (this.turn.finished) { this.kill(); return; }
 		if (event.type === "messageStop" && this.turn.waitingForAdmission) {
+			if (!this.dropUndeclaredRefusals(this.turn.getIntents())) return;
 			const intents = this.turn.getIntents();
 			// Only calls the CLI rejects itself: keep the turn open for the CLI's next message.
-			if (intents.length === 0 && (this.turn.skippedBareCall || this.turn.skippedUnparsedCall)) return;
+			if (intents.length === 0 && (this.turn.skippedBareCall || this.turn.skippedUnparsedCall || this.turn.skippedRefusedCall)) return;
 			if (intents.length === 0 || new Set(intents.map((call) => call.id)).size !== intents.length) {
 				this.fail("claude CLI emitted an invalid tool batch");
 				return;
@@ -759,6 +783,27 @@ class ClaudeProcess implements LiveProcess {
 			this.sourceComplete = true;
 			this.flushAdmissions();
 		}
+	}
+
+	/** Refused calls to a tool this turn does not declare are dropped so the
+	 *  model can retry; a refused DECLARED tool is a denial and fails the turn.
+	 *  False when the turn failed. */
+	private dropUndeclaredRefusals(calls: readonly ToolCall[]): boolean {
+		const refused = calls.filter((call) => this.refusedIds.has(call.id));
+		if (refused.some((call) => this.turn.isDeclared(call.name))) {
+			this.fail("claude CLI refused a harness tool call before MCP admission");
+			return false;
+		}
+		this.turn.dropIntents(this.refusedIds);
+		return true;
+	}
+
+	/** A refusal that arrived after the batch was known. */
+	private settleRefusals(): void {
+		if (!this.dropUndeclaredRefusals(this.sourceCalls)) return;
+		this.sourceCalls = this.sourceCalls.filter((call) => !this.refusedIds.has(call.id));
+		if (this.sourceCalls.length === 0) this.sourceComplete = false;
+		else this.flushAdmissions();
 	}
 
 	private handleClose(message: string): void {
@@ -862,7 +907,9 @@ async function startProcess(
 		return;
 	}
 
-	cliProcess = new ClaudeProcess(child, bridge, files, turn, owner, options?.sessionId, configuration, structuredClone(conversationForReuse(context.messages)));
+	const observer = options?.onProviderStreamEvent;
+	cliProcess = new ClaudeProcess(child, bridge, files, turn, owner, options?.sessionId, configuration, structuredClone(conversationForReuse(context.messages)),
+		observer ? (event) => void observer(event, model) : undefined);
 	cliProcess.start(toStreamJsonLine(input.userContent), options?.signal);
 }
 
