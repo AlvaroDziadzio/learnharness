@@ -76,8 +76,9 @@ export interface ChatStore {
 	saveMessages(id: string, messages: LhMessage[], options?: ChatWriteOptions): void;
 	/** Save a processed picture once, without changing conversation activity/order. */
 	saveImageSnapshot(id: string, snapshotId: string, image: ImageSnapshot): void;
-	/** Persist the session plan tree (plan tools call this in execute). */
-	saveTree(id: string, tree: PlanTree): void;
+	/** Persist the session plan tree (plan tools call this in execute); null
+	 *  clears it (a course lesson starts without the last one's). */
+	saveTree(id: string, tree: PlanTree | null): void;
 	/** Courses: read-modify-write the course state in one synchronous
 	 *  section. Null when the chat is unknown or not a course. Silent. */
 	updateCourse(id: string, update: (course: CourseState) => CourseState): CourseState | null;

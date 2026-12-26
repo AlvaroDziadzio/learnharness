@@ -55,7 +55,7 @@ import { modelsNotConfigured, providerKeyMissing as providerKeyMissingEnvelope, 
 import { beginTurn, endTurn, isTurnRunning } from "./turn-liveness.ts";
 import { claimPreparingTurn, type TurnPreparation } from "./turn-preparation.ts";
 import { applyParkedDismissal } from "./dismissal-park.ts";
-import { compactionKindOf, markLessonActive, promptAgentOf } from "./courses.ts";
+import { compactionKindOf, beginLesson, promptAgentOf } from "./courses.ts";
 import { courseRoleOf } from "../core/course.ts";
 import { sideConversationEntries } from "../core/side-chat.ts";
 import { sideChats, type SideChatService } from "./side-chat.ts";
@@ -742,10 +742,10 @@ export async function handleChatInput(
 		console.error(`[chat ${chatId}] write-ahead persist failed:`, err);
 		return new Response("Your input could not be saved. Please try again.", { status: 500 });
 	}
-	// A started lesson's syllabus entry is now in progress (course index).
+	// A started lesson's syllabus entry is now in progress; its plan starts empty.
 	if (input.type === "start-lesson") {
-		try { markLessonActive(chatId, appends); }
-		catch (err) { console.error(`[chat ${chatId}] course syllabus update failed:`, err); }
+		try { beginLesson(chatId, appends); }
+		catch (err) { console.error(`[chat ${chatId}] course lesson setup failed:`, err); }
 	}
 	// Visibility bookkeeping is not the canonical save. Its failure must
 	// neither misreport a saved input as lost nor prevent the turn running.

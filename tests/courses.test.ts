@@ -296,10 +296,24 @@ describe("course tools", () => {
 		assert.equal(chatStore.getChat(chat.id)?.course?.topics[0]?.status, "done");
 	});
 
+	it("a lesson that writes no plan does not file the previous lesson's", async () => {
+		const chat = chatStore.createChat("Second", "course");
+		const first = ended(start(offered()));
+		chatStore.saveMessages(chat.id, first);
+		chatStore.saveTree(chat.id, { nodes: [{ id: "n1", title: "Sequences" }], edges: [] } as never);
+		const second = start([...first, ...offered("offer_2").slice(1)] as never[], "offer_2");
+		chatStore.saveMessages(chat.id, second);
+		server.beginLesson(chat.id, second.slice(-1));
+		assert.equal(chatStore.getChat(chat.id)?.tree, undefined);
+		const result = await run(endLessonTool({ chatId: chat.id, chatStore }), { notes: "Talked only.", topicDone: false });
+		const details = result.details as { ok: boolean; tree?: unknown; statuses?: unknown };
+		assert.deepEqual([details.ok, details.tree, details.statuses], [true, undefined, undefined]);
+	});
+
 	it("starting a lesson marks its syllabus entry active", () => {
 		const chat = chatStore.createChat("Active", "course");
 		chatStore.updateCourse(chat.id, (c) => ({ ...c, topics: [{ id: "limits", chapter: "F", title: "L", summary: "", kind: "teach", status: "todo" }] }));
-		server.markLessonActive(chat.id, start(offered()).slice(-1) as never);
+		server.beginLesson(chat.id, start(offered()).slice(-1) as never);
 		assert.equal(chatStore.getChat(chat.id)?.course?.topics[0]?.status, "active");
 	});
 

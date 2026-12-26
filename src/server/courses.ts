@@ -35,11 +35,14 @@ export function compactionKindOf(record: RecordLike): "practice" | "teach" | "pr
 	return hasProbeDone(record.messages) ? "teach" : "probe";
 }
 
-/** A lesson started: its syllabus entry is now in progress. Silent. */
-export function markLessonActive(chatId: string, appends: readonly LhMessage[]): void {
+/** A lesson started: its syllabus entry is now in progress, and the last
+ *  lesson's plan tree is cleared (its end_lesson result keeps a copy), so
+ *  plan blocks, node checks and end_lesson never read it as this one's. */
+export function beginLesson(chatId: string, appends: readonly LhMessage[]): void {
 	const start = appends.find((m) => m.role === "custom" && m.customType === "lesson-start");
 	const topicId = start?.role === "custom" ? (start.details as LessonStartDetails).topicId : undefined;
 	if (!topicId) return;
+	stores.chatStore.saveTree(chatId, null);
 	stores.chatStore.updateCourse(chatId, (course) => ({
 		...course,
 		topics: course.topics.map((t) => t.id === topicId && t.status === "todo" ? { ...t, status: "active" } : t),
