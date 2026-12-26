@@ -28,7 +28,6 @@
  * turn rides one composition.
  */
 
-import type { QuestionAnswerData } from "./question-core.ts";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { validatePluginSubmissionImageArray, validatePluginSubmissionImages, type PluginSubmissionImages, type PluginSubmissionOccurrence } from "./plugin-submissions.ts";
 import type { LhMessage } from "./native-messages.ts";
@@ -47,9 +46,10 @@ import {
 	questionCallsOf,
 	pluginQuestionCallsOf,
 	pendingProblemDismissalOf,
-	openingOwed,
+	hasUnresolvedQuestion,
 } from "./native-messages.ts";
-import { returnReplyOwed } from "./course.ts";
+import { courseRoleOf, courseStepOwed, nextLessonNumber, newLessonStartMessage, newResumeMessage, offerOf, openResumeOffer, startedFromOffer } from "./course.ts";
+import { dismissedAnswer, type QuestionAnswerData } from "./question-core.ts";
 import { QUESTION_TOOLS, toolQuestionKind } from "./pending.ts";
 import { isPluginQuestionJson, type JsonValue, type PluginQuestionOccurrence } from "./plugin-questions.ts";
 import { preparePluginProblemSubmissionImages, type PluginProblemSubmissionImages } from "./plugin-submissions.ts";
@@ -79,13 +79,16 @@ export type ChatInput =
 	 *  chip or Enter on an empty composer. Practice sessions only, and
 	 *  only with nothing active (mid-problem input rides the dock). */
 	| { type: "next" }
-	/** The tutor-first opening of a course child: runs the first turn from
-	 *  the course-brief marker alone. Admitted only before any conversation
-	 *  exists, so a reload can never open twice. */
-	| { type: "open" }
-	/** The course parent's reply after "Back to course": runs one turn from
-	 *  the course-return marker (and the report it awaited) already on disk. */
-	| { type: "return" };
+	/** Courses: the learner clicked a lesson card. Appends the lesson-start
+	 *  marker (once per offer) and runs the lesson's first turn, the teacher
+	 *  speaking first. */
+	| { type: "start-lesson"; callId: string }
+	/** Courses: run the turn the record already owes (core/course.ts
+	 *  courseStepOwed) — the course teacher after end_lesson, or a start or
+	 *  resume whose turn never ran. Appends nothing. */
+	| { type: "course-step" }
+	/** Courses: the learner's answer to the "Quick recap?" card. */
+	| { type: "resume"; recap: boolean };
 
 /** A wake-pipeline steer delivery — same turn composition, server-origin.
  *  Wave C (2026-09-26): the idle wake carries EVERY queued marker as its
@@ -291,13 +294,42 @@ export function parseChatInput(input: unknown): ChatInput {
 		}
 		case "next":
 			return { type: "next" };
-		case "open":
-			return { type: "open" };
-		case "return":
-			return { type: "return" };
+		case "start-lesson":
+			if (typeof i.callId !== "string" || !i.callId) throw new ChatInputError("start-lesson input requires callId");
+			return { type: "start-lesson", callId: i.callId };
+		case "course-step":
+			return { type: "course-step" };
+		case "resume":
+			if (typeof i.recap !== "boolean") throw new ChatInputError("resume input requires recap");
+			return { type: "resume", recap: i.recap };
 		default:
 			throw new ChatInputError(`unknown input type: ${String(i.type)}`);
 	}
+}
+
+/** Set every waiting built-in question aside (a course learner typed or
+ *  came back instead of answering): one dismissed result per call, adjacent
+ *  to its call as the provider shape requires. */
+export function questionDismissals(messages: readonly LhMessage[]): LhMessage[] {
+	return questionCallsOf(messages).filter((call) => call.status === "answerable").map((call) => {
+		const question = (call.input as { question?: unknown } | null)?.question;
+		return newAnswerResult(call.toolCallId, call.tool, dismissedAnswer(toolQuestionKind(call.tool), typeof question === "string" ? question : ""));
+	});
+}
+
+/** The lesson-start a lesson card's click appends — once per offer, only
+ *  from the course conversation (no lesson going), never over a question. */
+function lessonStartAppend(record: { messages: LhMessage[]; kind?: string }, callId: string): LhMessage {
+	if (record.kind !== "course") throw new ChatInputError("Only a course starts lessons");
+	if (startedFromOffer(record.messages, callId)) throw new ChatInputError("That lesson has already started");
+	if (courseRoleOf(record.messages) !== "course") throw new ChatInputError("Finish the current lesson before starting another");
+	if (hasUnresolvedQuestion(record.messages)) throw new ChatInputError("Answer or set aside the open question first");
+	const offer = offerOf(record.messages, callId);
+	if (!offer) throw new ChatInputError("That card is not a lesson offer of this course");
+	return newLessonStartMessage({
+		lessonId: newMessageId(), offerCallId: callId, topicId: offer.topicId, chapter: offer.chapter, topicTitle: offer.topicTitle,
+		title: offer.title, kind: offer.kind, number: nextLessonNumber(record.messages, offer.kind), plan: offer.plan,
+	});
 }
 
 /**
@@ -321,7 +353,9 @@ export function inputAppends(
 		case "plugin-question-answer":
 			throw new ChatInputError("Plugin question answers require canonical server validation");
 		case "text":
-			return [...dismissalConclusion(record), newUserMessage(input.text, input.images)];
+			// A course keeps the text box open while a question waits: typing
+			// instead of answering sets the question aside.
+			return [...(record.kind === "course" ? questionDismissals(record.messages) : []), ...dismissalConclusion(record), newUserMessage(input.text, input.images)];
 		case "answer": {
 			const pending = danglingQuestionOf(record.messages);
 			if (!pending || pending.toolCallId !== input.toolCallId) {
@@ -331,13 +365,17 @@ export function inputAppends(
 		}
 		case "continue":
 			return dismissalConclusion(record);
-		case "open":
-			if (!openingOwed(record.messages)) throw new ChatInputError("Only a new course session can open with the tutor speaking first");
-			// The markers already on disk are the whole opening context.
+		case "start-lesson":
+			return [lessonStartAppend(record, input.callId)];
+		case "course-step":
+			if (record.kind !== "course" || !courseStepOwed(record.messages)) throw new ChatInputError("This course owes no turn right now");
 			return [];
-		case "return":
-			if (record.kind !== "course" || !returnReplyOwed(record.messages)) throw new ChatInputError("This course has no return to reply to");
-			return [];
+		case "resume": {
+			const offer = record.kind === "course" ? openResumeOffer(record.messages) : null;
+			if (!offer) throw new ChatInputError("This course has no recap offer waiting");
+			const dismissals = questionDismissals(record.messages);
+			return [...dismissals, newResumeMessage({ recap: input.recap, awayMs: offer.details.awayMs, reask: dismissals.length > 0 })];
+		}
 		case "retry":
 			// The input already landed write-ahead. retryDrops affects only
 			// the temporary agent history — nothing new appends here.

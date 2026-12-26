@@ -18,34 +18,26 @@ import type { EmissionStats } from "./graph.ts";
  * graph writes. Reading an absent kind does not require a record migration. */
 export type ChatKind = "teach" | "practice" | "course";
 
-// ─── Courses (native course parent + child sessions) ─────────────────────────
+// ─── Courses (one long chat: course talk, lessons, practice) ─────────────────
 
-/** One topic of a course parent's plan, written by the course agent's tools. */
+/** One lesson of a course's syllabus, written by the course teacher's tools.
+ * Lessons group into chapters by their `chapter` title, in syllabus order. */
 export interface CourseTopic {
 	id: string;
+	/** The chapter this lesson belongs to (the index groups by it). */
+	chapter: string;
 	title: string;
 	summary: string;
 	kind: "teach" | "practice";
 	status: "todo" | "active" | "done";
-	/** Child sessions started for this topic, oldest first. */
-	sessionIds: string[];
 }
 
-/** A course parent's own state. The plan is structured; the note is one
- * free-text document whose copy rides every child's brief at creation. */
+/** A course's own state. Which lessons ran, and their notes and plans, live
+ * in the transcript (core/course.ts); this is the plan and the notes. */
 export interface CourseState {
 	topics: CourseTopic[];
-	/** The course note ("" until the course agent writes one). */
+	/** The teacher's notes on the learner ("" until it writes some). */
 	note: string;
-	/** offer_lesson call id → the lesson it created. A second click on the
-	 * same next-lesson card opens the existing child. */
-	spawned: Record<string, string>;
-}
-
-/** A course child's link to its parent. */
-export interface ChatParent {
-	courseId: string;
-	topicId: string;
 }
 
 /** One persisted native session under data/chats/<id>.json. Messages retain
@@ -61,10 +53,8 @@ export interface ChatRecord {
 	imageSnapshots?: Record<string, ImageSnapshot>;
 	/** The session's kind; an absent field reads as teach. */
 	kind?: ChatKind;
-	/** Course parents only: the plan, note and spawn ledger. */
+	/** Courses only: the syllabus and the teacher's notes on the learner. */
 	course?: CourseState;
-	/** Course children only: the parent course and topic. */
-	parent?: ChatParent;
 	/** The session's plan tree, written by the native plan tools. */
 	tree?: PlanTree;
 	/** Append-only usage log, separate from message history: one entry per billed
@@ -334,8 +324,6 @@ export interface ChatSummary {
 	updatedAt: string;
 	/** Normalized kind (absent record field reads as teach). */
 	kind: ChatKind;
-	/** Course children: the parent course (the sidebar nests them under it). */
-	parent?: ChatParent;
 	messageCount: number;
 	/** Transcript-derived phase: probe ends at successful probe_done completion;
 	 * plan ends at the first node-tagged teaching question call, not its answer. */

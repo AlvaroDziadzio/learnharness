@@ -42,15 +42,16 @@ export const SAVED_SESSION_EVIDENCE_SEGMENT = `shared/${SAVED_SESSION_EVIDENCE_F
  *  truth contract, and the thinking-fields doctrine are ONE law across
  *  every agent. The question/confidence/file mechanics stay out
  *  (practice has no such tools). */
-const COURSE_CHILD_FILE = "45-course-child.md";
-/** Composed only into the agents of a course's child sessions. */
-export const COURSE_CHILD_SEGMENT = `shared/${COURSE_CHILD_FILE}`;
+const COURSE_LESSON_FILE = "45-course-lesson.md";
+/** Composed only into a course's lesson and practice agents. */
+export const COURSE_LESSON_SEGMENT = `shared/${COURSE_LESSON_FILE}`;
 
 const PRACTICE_SHARED_FRAGMENTS = ["10-voice.md", "15-accuracy.md", "16-mental-model.md", "17-learning-evidence.md",
-	SAVED_SESSION_EVIDENCE_FILE, "35-side-conversations.md", "40-formatting.md", COURSE_CHILD_FILE];
+	SAVED_SESSION_EVIDENCE_FILE, "35-side-conversations.md", "40-formatting.md", COURSE_LESSON_FILE];
 
-/** The course agent plans and writes briefs; it never teaches, so it takes
- *  the register, the truth contract and the formatting guide only. */
+/** The course teacher talks and plans between lessons; it never teaches in
+ *  that role, so it takes the register, the truth contract and the
+ *  formatting guide only. */
 const COURSE_SHARED_FRAGMENTS = ["10-voice.md", "15-accuracy.md", "40-formatting.md"];
 
 /** Absolute path for an override file (unchecked — validate first). */

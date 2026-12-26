@@ -33,17 +33,6 @@ export const SESSION_DELETE_COPY: DeleteDialogCopy = {
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** A course deletes with its child sessions (courses plan): the dialog says how many. */
-export function courseDeleteCopy(children: number): DeleteDialogCopy {
-	return {
-		label: "Delete course",
-		testid: "delete-session-dialog",
-		heading: "Delete course?",
-		body: `This permanently removes the course and ${children === 0 ? "its plan" : `its ${count(children, "session", "sessions")}`} — messages, background jobs, and extraction records. Everything they added to the graph stays unless you check below. This cannot be undone.`,
-		traces: TRACES_COPY,
-	};
-}
-
 /** The folder Delete's wording (owner, 2026-11-18): the session dialog's
  *  shape, plural, saying what goes and where notes move. */
 export function folderDeleteCopy(input: { sessions: number; subfolders: number; notes: number; parentName: string | null }): DeleteDialogCopy {
@@ -90,12 +79,9 @@ export function DeleteSessionDialog({
 	chat,
 	onClose,
 	onDeleted,
-	copy,
 }: {
 	/** The session up for deletion; null = closed. */
 	chat: Pick<ChatListItem, "id" | "title"> | null;
-	/** The wording (a course names its sessions); default: the session copy. */
-	copy?: DeleteDialogCopy;
 	onClose: () => void;
 	/** Success path — the sidebar owns navigation + list patching. */
 	onDeleted: (id: string, mode: ChatDeleteMode, graphRevision: number) => void;
@@ -148,7 +134,6 @@ export function DeleteSessionDialog({
 
 	return <DeleteSessionBody
 				chat={chat}
-				copy={copy}
 				traces={traces}
 				busy={busy}
 				failure={failure}

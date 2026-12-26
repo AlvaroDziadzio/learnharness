@@ -18,8 +18,7 @@ import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import {
 	ANTIGRAVITY_PROVIDER,
 	needsContinuation,
-	openingOwed,
-	owedReturnOf,
+	courseStepOwed,
 	activeProblemOf,
 	activeProblemOccurrenceOf,
 	pendingQuestionOf,
@@ -990,7 +989,7 @@ export class SessionModel {
 				return refused();
 			}
 		}
-		if (input.type !== "continue" && input.type !== "open" && input.type !== "return") this.automaticContinuationBlocked = false;
+		if (input.type !== "continue" && input.type !== "course-step") this.automaticContinuationBlocked = false;
 		// The optimistic appends — exactly the messages the server's
 		// write-ahead will persist (inputAppends), with LOCAL ids so
 		// adoption can tell them from the record's absorbed copies.
@@ -1330,10 +1329,9 @@ export class SessionModel {
 	 * failed turn. Read current model truth, not a stale React closure. */
 	async continueIfOwed(record: readonly LhMessage[]): Promise<void> {
 		if (!this.readyRef || this.automaticContinuationBlocked || this.getState().error !== null) return;
-		// A course child opens with its tutor speaking first; a course parent
-		// replies once after "Back to course" (the server waits for the report).
-		if (openingOwed(record)) await this.send({ type: "open" });
-		else if (owedReturnOf(record)) await this.send({ type: "return" });
+		// A course owes a turn after end_lesson (the course teacher takes
+		// over), or for a lesson start or recap answer whose turn never ran.
+		if (courseStepOwed(record)) await this.send({ type: "course-step" });
 		else if (needsContinuation(record)) await this.send({ type: "continue" });
 	}
 

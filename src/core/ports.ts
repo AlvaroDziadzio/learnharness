@@ -13,7 +13,6 @@ import type { LhMessage } from "./native-messages.ts";
 import type { AntigravityResumeReference, StoredChatRecord, StoredPluginAgentRecord } from "./antigravity-resume.ts";
 import type { PluginTaskRecord } from "./plugin-workers.ts";
 import type {
-	ChatParent,
 	ChatRecord,
 	CourseState,
 	ImageSnapshot,
@@ -65,7 +64,7 @@ export interface ChatStore {
 	/** Create a session record (persisted immediately). */
 	/** Create a session record; kind "practice" marks a practice session
 	 *  (absent = teach, the default). */
-	createChat(title: string, kind?: "practice" | "course", parent?: ChatParent): ChatRecord;
+	createChat(title: string, kind?: "practice" | "course"): ChatRecord;
 	/** The full record, or null if unknown id / corrupt file. */
 	getChat(id: string): StoredChatRecord | null;
 	/** Local provider resume cache; absent clears it without changing activity. */
@@ -79,7 +78,7 @@ export interface ChatStore {
 	saveImageSnapshot(id: string, snapshotId: string, image: ImageSnapshot): void;
 	/** Persist the session plan tree (plan tools call this in execute). */
 	saveTree(id: string, tree: PlanTree): void;
-	/** Course parents: read-modify-write the course state in one synchronous
+	/** Courses: read-modify-write the course state in one synchronous
 	 *  section. Null when the chat is unknown or not a course. Silent. */
 	updateCourse(id: string, update: (course: CourseState) => CourseState): CourseState | null;
 	/** Append one usage entry to the record's turn log (the money channel,

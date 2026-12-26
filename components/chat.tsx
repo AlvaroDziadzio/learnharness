@@ -79,7 +79,7 @@ import { PlanMarginalia, planExists } from "@/components/plan-window";
 import { useSessionPlanOpening } from "./session-plan-opening";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
 import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
-import { ArrowRightIcon, DumbbellIcon, GraduationCapIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
+import { ArrowRightIcon, DumbbellIcon, GraduationCapIcon, ListTreeIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
 import { PluginQuestionDockContent } from "./plugin-question-dock";
@@ -108,8 +108,8 @@ import { PluginProblemSubmitted } from "./plugin-problem-submitted";
 import { readPluginProblemSubmission, pluginProblemById } from "@/src/core";
 import { ThinkingCard, ProblemCard, type PracticeThinkingData } from "@/components/practice-cards";
 import { GraphContextCard, type GraphContextData } from "@/components/graph-context-card";
-import { BackToCourseButton, CourseBriefCard, CourseGuidanceCard, CourseReportCard, CourseReturnCard } from "@/components/course-cards";
-import type { ChatParent, CourseBriefDetails, CourseGuidanceDetails, CourseReportDetails, CourseReturnDetails } from "@/src/core";
+import { CourseIndex, CourseUiContext, LessonStartDivider, ResumeOfferCard, type CourseUi } from "@/components/course-cards";
+import { courseRoleOf, courseSyllabusOf, lessonsOf, lessonTitle, type LessonStartDetails, type ResumeOfferDetails } from "@/src/core";
 import { TopBar } from "@/components/top-bar";
 import { PluginSessionTopBarActions } from "@/components/plugin-chrome";
 import { usePluginShortcutPage } from "@/components/plugin-shortcuts";
@@ -275,8 +275,6 @@ export function Chat({
 	initiallyCompacting = false,
 	initialConfigured = false,
 	kind = "teach",
-	parent,
-	courseTitle,
 }: {
 	chatId: string;
 	title: string;
@@ -289,10 +287,6 @@ export function Chat({
 	 *  renders no phase chip (no probe→teach arc applies) and a Practice
 	 *  tag rides the header instead. */
 	kind?: "teach" | "practice" | "course";
-	/** Course children: the parent course ("Back to course" in the top bar). */
-	parent?: ChatParent;
-	/** Course lessons: the course's title, for the way back. */
-	courseTitle?: string;
 	initialPrompt?: string;
 	/** A teacher turn is running server-side but attached to no client
 	 * (navigated away mid-turn, returned while in flight). */
@@ -880,7 +874,7 @@ export function Chat({
 			captured = supplied ?? textRef.current.trim();
 			clipboard = captureImages?.();
 			return { type: "text", content: { text: captured, images: await encodeClipboardImages(clipboard?.files ?? [], signal) } };
-		}, () => submissionLive.current.ready && !pendingQuestionOf(submissionLive.current.nativeMessages) && !pendingPluginQuestionOf(submissionLive.current.nativeMessages) && !activeProblemOf(submissionLive.current.nativeMessages), async (prepared, attempt) => {
+		}, () => submissionLive.current.ready && (kind === "course" || !pendingQuestionOf(submissionLive.current.nativeMessages)) && !pendingPluginQuestionOf(submissionLive.current.nativeMessages) && !activeProblemOf(submissionLive.current.nativeMessages), async (prepared, attempt) => {
 			if (prepared.type !== "text") return false;
 			if (!prepared.content.text.trim() && !prepared.content.images.length) throw new Error("Message text or images are required. Your input has been kept.");
 			if (beforePost && !beforePost(captured)) { attempt.cancel(); return false; }
@@ -1276,7 +1270,9 @@ export function Chat({
 	// recovers from it. Later compaction requires new input instead.
 	const retryable = !pluginOwnsDock && (status === "ready" || status === "error") && !busy && !compacting && endsInFailedTurn(nativeMessages);
 	const retryFailedTurn = () => retryFailedResponse(send, draftRef);
-	const sendAllowed = !pluginOwnsDock && reconciliation === "ready" && !pending && !activeProblem && !compacting && !submissionRunner.occupied;
+	// A course keeps the text box open while a question waits: typing sets
+	// the question aside (the server appends the dismissal).
+	const sendAllowed = !pluginOwnsDock && reconciliation === "ready" && (!pending || kind === "course") && !activeProblem && !compacting && !submissionRunner.occupied;
 	const pendingTextTarget = textTarget();
 	const pendingTextInput = !!pendingTextTarget && !!pluginManager?.hasPendingSubmissionInput(pendingTextTarget);
 	const pendingThinkingTarget = thinkingTarget();
@@ -1400,7 +1396,47 @@ export function Chat({
 		};
 	}, []);
 
-	const hasPlan = useMemo(() => planExists(messages), [messages]);
+	// COURSES: one long chat, one plan per lesson — the plan views read the
+	// current lesson only (none between lessons).
+	const course = useMemo(() => {
+		if (kind !== "course") return null;
+		const lessons = lessonsOf(nativeMessages);
+		const open = lessons.at(-1) && !lessons.at(-1)!.end ? lessons.at(-1)! : null;
+		const from = open ? messages.findIndex((m) => m.parts.some((p) => p.type === "data-lesson-start" && (p.data as LessonStartDetails | undefined)?.lessonId === open.start.lessonId)) : -1;
+		return {
+			lessons,
+			open,
+			role: courseRoleOf(nativeMessages),
+			topics: courseSyllabusOf(nativeMessages),
+			planMessages: open && open.start.kind === "teach" && from >= 0 ? messages.slice(from) : [],
+		};
+	}, [kind, nativeMessages, messages]);
+	const planMessages = course ? course.planMessages : messages;
+	const courseRole = course?.role;
+	const courseChipLabel = !course?.open ? "Course"
+		: course.open.start.kind === "practice" ? `Practice ${course.open.start.number}`
+		: `Lesson ${course.open.start.number} · ${phases.at(-1) === "teach" ? "Teaching" : "Planning"}`;
+	const courseUi = useMemo((): CourseUi | null => course && {
+		startLesson: (callId) => { void send({ type: "start-lesson", callId }); },
+		answerResume: (recap) => { void send({ type: "resume", recap }); },
+		startedOffers: new Map(course.lessons.map((run) => [run.start.offerCallId, run.start])),
+		lessonNames: new Map(course.lessons.map((run) => [run.start.lessonId, lessonTitle(run.start.kind, run.start.number, run.start.title)])),
+		lessonOpen: course.open !== null,
+		ready: !busy && !compacting && reconciliation === "ready",
+	}, [course, send, busy, compacting, reconciliation]);
+	// The index beside a course's transcript: open by default, remembered.
+	const [courseIndexOpen, setCourseIndexOpen] = useState(true);
+	// Opening a course after a long time away offers a quick recap (the
+	// server decides; no model call). Once per mount.
+	useEffect(() => {
+		if (kind !== "course") return;
+		void fetch(`/api/chats/${encodeURIComponent(chatId)}/course/resume`, { method: "POST" })
+			.then((res) => res.ok ? res.json() : null)
+			.then((body: { offered?: boolean } | null) => { if (body?.offered) void syncFromServer(); })
+			.catch(() => { /* the card is a convenience */ });
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [chatId, kind]);
+	const hasPlan = useMemo(() => planExists(planMessages), [planMessages]);
 	const { isOpen: planOpen, isRestored: planRestored, open: openPlan, close: closePlan, docked: planDocked, onDockChange: onPlanDockChange } =
 		useSessionPlanOpening(surfaceTarget, hasPlan, !busy && reconciliation === "ready");
 	// The coverage ring's refresh chain (extraction-UX redesign): bumped at
@@ -1434,7 +1470,7 @@ export function Chat({
 	setupOpenRef.current = setupOpen;
 	// The session's live plan (drives the top-bar chip; the marginalia
 	// derives its own from the same transcript).
-	const planTree = useMemo(() => latestTree(messages), [messages]);
+	const planTree = useMemo(() => latestTree(planMessages), [planMessages]);
 	const planTeachingSteps = useMemo(() => planOpen ? firstTeachingStepByNode(messages) : null, [planOpen, messages]);
 	const planNodeLink = (nodeId: string) => {
 		const step = planTeachingSteps?.get(nodeId);
@@ -2048,10 +2084,8 @@ export function Chat({
 				let author: PluginTranscriptEntry["author"];
 				switch (part.type) {
 					case "data-graph-context": node = <GraphContextCard data={part.data as GraphContextData} />; actionKind = "other"; break;
-					case "data-course-brief": node = <CourseBriefCard data={part.data as CourseBriefDetails} />; actionKind = "other"; break;
-					case "data-course-report": node = <CourseReportCard data={part.data as CourseReportDetails} />; actionKind = "other"; break;
-					case "data-course-guidance": node = <CourseGuidanceCard data={part.data as CourseGuidanceDetails} />; actionKind = "other"; break;
-					case "data-course-return": node = <CourseReturnCard data={part.data as CourseReturnDetails & { reportLanded: boolean }} />; flowKind = "work"; actionKind = "notice"; break;
+					case "data-lesson-start": node = <LessonStartDivider data={part.data as LessonStartDetails} />; flowKind = "cut"; actionKind = "notice"; break;
+					case "data-resume-offer": node = <ResumeOfferCard data={part.data as ResumeOfferDetails & { answer: "open" | "recap" | "continue" | "dismissed" }} />; actionKind = "other"; break;
 					case "data-compaction":
 						node = <CompactionMomentDivider data={part.data as CompactionDividerData} />; flowKind = "work"; actionKind = "notice"; break;
 					case "data-compaction-cut":
@@ -2092,6 +2126,27 @@ export function Chat({
 	// leaving a row, so neither can commit a rule.
 	if (compacting) transcriptTail.push({ key: "compacting", kind: "work", provisional: true, node: <TranscriptWorkingNote label="Compacting context" /> });
 	if (status === "submitted" || turnInFlight) transcriptTail.push({ key: "working", kind: "work", provisional: true, node: <PendingTurnIndicator evaluating={evaluating} /> });
+	// COURSES: a waiting question is a card in the conversation, and the text
+	// box stays open below it — answer here, or type to steer instead.
+	if (kind === "course" && pending) transcriptTail.push({ key: `course-question-${pending.key}`, kind: "block", node: (
+		<div data-testid="course-question-card" className="overflow-hidden rounded-2xl border bg-card shadow-sm">
+			<QuestionDock
+				toolName={pending.tool as "quiz" | "probe" | "ask_user_question" | "explain" | "recall"}
+				toolCallId={pending.toolCallId}
+				input={pending.input as never}
+				expanded
+				phase={phases.at(-1) ?? "plan"}
+				onExpand={() => {}}
+				onSubmit={(output) => { submitAnswer(pending.tool, pending.toolCallId, output, pending.key); }}
+				imageDraft={questionImageDraft(pending.key)}
+				preparing={submissionRunner.occupied}
+				initialDraft={questionDraft(pending.key)?.form}
+				onSaveDraft={(form) => saveQuestionDraft(pending.key, { form })}
+				dictationClaim={false}
+				compactionRunning={compacting}
+			/>
+		</div>
+	) });
 	if (openingError) transcriptTail.push({ key: "opening-error", kind: "block", node: <p role="alert" className="text-sm text-destructive">{openingError}</p> });
 	if (error) transcriptTail.push({ key: "error", kind: "block", node: (
 		<div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm">
@@ -2109,6 +2164,7 @@ export function Chat({
 				openSetup: () => setSetupOpen(true),
 			}}
 		>
+		<CourseUiContext.Provider value={courseUi}>
 		<SessionMermaidContext.Provider
 			value={{
 				openMermaid: setMermaidFocus,
@@ -2207,6 +2263,24 @@ export function Chat({
 							<div className="min-w-4 flex-1" aria-hidden="true" />
 					</>
 					)}
+					{/* The course index toggle: chapters and lessons beside the chat. */}
+					{course && (
+						<Hint label={courseIndexOpen ? "Hide the course index" : "Show the course index"} side="bottom">
+							<button
+								type="button"
+								data-testid="course-index-toggle"
+								aria-expanded={courseIndexOpen}
+								onClick={(e) => { blurAfterPointerClick(e); setCourseIndexOpen((v) => !v); }}
+								className={cn(
+									"lh-no-drag hidden shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium uppercase tracking-wide transition-colors lg:flex",
+									courseIndexOpen ? "border-border bg-accent text-foreground" : "border-border/80 text-muted-foreground hover:border-border hover:text-foreground",
+								)}
+							>
+								<ListTreeIcon className="size-3.5 text-primary" aria-hidden />
+								Index
+							</button>
+						</Hint>
+					)}
 					{/* The plan chip (owner, plan-placement round): session-level
 					    structure beside the phase chip — access to the full-DAG popup
 					    at every width; the marginalia is the wide-screen glance view. */}
@@ -2239,21 +2313,20 @@ export function Chat({
 					{/* Practice (owner, 2026-10-04): the coverage ring hides —
 				    practice never extracts, so an ever-filling ring with no
 				    run behind it would lie. */}
-					{kind !== "practice" && kind !== "course" && <CoverageRing chatId={chatId} refreshKey={coverageTick} />}
-					{/* Course children: back to the course, which replies once
-					    the session's report has landed. */}
-					{parent && <BackToCourseButton chatId={chatId} courseTitle={courseTitle} />}
+					{kind !== "practice" && <CoverageRing chatId={chatId} refreshKey={coverageTick} />}
 					{/* Practice sessions: no phase arc — a quiet Practice tag
-					    instead of the phase chip. Course parents: a Course tag. */}
+					    instead of the phase chip. Courses: the role ("Course",
+					    "Lesson 3 · Teaching", "Practice 2"). */}
 					{kind === "course" ? (
 						<span
 							data-testid="phase-chip"
 							data-phase="course"
+							data-course-role={courseRole}
 							aria-hidden="true"
 							className="pointer-events-none flex shrink-0 select-none items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground"
 						>
 							<GraduationCapIcon className="size-3" />
-							Course
+							{courseChipLabel}
 						</span>
 					) : kind === "practice" ? (
 						<span
@@ -2298,7 +2371,7 @@ export function Chat({
 					statsPortalHostRef={sessionFindScopeRef}
 					viewReader={inputViewReader}
 					viewTargets={surfaceTarget ? { text: textTarget()!, answer: builtinTarget, thinking: thinkingTarget(), pluginQuestion: pluginQuestionTarget(), pluginProblem: pluginProblemTarget() } : undefined}
-					pending={pending}
+					pending={kind === "course" ? null : pending}
 					onPrepareBuiltin={prepareBuiltin}
 					answerImageDraft={pending ? questionImageDraft(pending.key) : undefined}
 					practiceDraftKey={activeProblemOccurrence ? nativeSubmissionDraftKey(nativeMessages, activeProblemOccurrence) : undefined}
@@ -2335,9 +2408,9 @@ export function Chat({
 					onSubmitThinking={submitThinking}
 					chatId={chatId}
 					onModelChange={recordSelectedModel}
-					plan={hasPlan ? <PlanMarginalia messages={messages} /> : undefined}
+					plan={hasPlan ? <PlanMarginalia messages={planMessages} /> : undefined}
 					onOpenPlan={openPlan}
-					requiresReveal={requiresReveal}
+					requiresReveal={kind !== "course" && requiresReveal}
 					readingThinking={readingThinkingSeed.value}
 					readingThinkingRevision={readingThinkingSeed.revision}
 					onReadingThinking={(value) => { applyReadingThinking(value); if (pendingPlugin) pluginQuestionDraft(pendingPlugin).readingThinking = value; }}
@@ -2451,8 +2524,8 @@ export function Chat({
 					/>
 				)}
 				{planOpen && (surfaceTarget
-					? <SessionPlanPopup pageTarget={surfaceTarget} restored={planRestored} messages={messages} onClose={closePlan} nodeLink={planNodeLink} onFollowNode={followPlanNode} onDockChange={onPlanDockChange} />
-					: <PlanPopup messages={messages} onClose={closePlan} nodeLink={planNodeLink} onFollowNode={followPlanNode} />)}
+					? <SessionPlanPopup pageTarget={surfaceTarget} restored={planRestored} messages={planMessages} onClose={closePlan} nodeLink={planNodeLink} onFollowNode={followPlanNode} onDockChange={onPlanDockChange} />
+					: <PlanPopup messages={planMessages} onClose={closePlan} nodeLink={planNodeLink} onFollowNode={followPlanNode} />)}
 				<SelectionToolbar viewport={transcriptElement} pageTarget={surfaceTarget} actions={selectionActions} />
 				{citationEdit && (
 					<CitationCommentPopover
@@ -2472,6 +2545,11 @@ export function Chat({
 				<AbortTurnDialog mode={abortAsk} onClose={closeAbortAsk} onConfirm={confirmAbort} busy={busy} />
 				</div>
 			</div>
+			{course && courseIndexOpen && (
+				<aside data-testid="course-index-column" className="hidden w-64 shrink-0 border-l border-border bg-background pt-15 lg:block">
+					<CourseIndex topics={course.topics} lessons={course.lessons} viewMessages={messages} />
+				</aside>
+			)}
 			<RightPanelRegion regionRef={rightPanelRef} onNativeClose={closeSideThread} onNativeFloat={floatSideThread} nativeTarget={surfaceTarget}
 				nativeThread={sideThread.state?.mode === "panel" ? { threadId: sideThread.state.threadId, segmentId: sideThread.state.segmentId } : undefined}
 				nativeRestored={sideThread.state?.restored} native={sideThread.state?.mode === "panel" && (
@@ -2498,6 +2576,7 @@ export function Chat({
 		</SavedDispatchReturnsContext.Provider>
 		</JobsContext.Provider>
 		</SessionMermaidContext.Provider>
+		</CourseUiContext.Provider>
 		{/* The BYOK setup flow (owner, 2026-09-22): one mount serves the
 		    persistent CTA, the refused-send interception, and the job cards'
 		    deep-link. Save keeps the draft in the composer — it never sends

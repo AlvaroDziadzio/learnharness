@@ -4,10 +4,10 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
-import { courseDeleteCopy, DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
+import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import { clearOpeningPrompt } from "@/components/opening-prompt";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { ChevronRightIcon, DumbbellIcon, FolderPlusIcon, GraduationCapIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
+import { DumbbellIcon, FolderPlusIcon, GraduationCapIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { LhMark } from "@/components/lh-mark";
@@ -326,16 +326,11 @@ export function SessionRow({
 	onContextMenu,
 	depth = 0,
 	compact = false,
-	course,
-	onToggleCourse,
 }: {
 	chat: ChatListItem;
 	compact?: boolean;
 	active: boolean;
 	onOpen: () => void;
-	/** A course row: whether its child sessions show, and how many there are. */
-	course?: { open: boolean; count: number };
-	onToggleCourse?: () => void;
 	/** Folder depth in the sidebar tree (0 = unfiled). */
 	depth?: number;
 	/** Keyboard-cycle highlight (shortcut wave A: Alt+↑/↓ + Alt+Enter) —
@@ -360,20 +355,6 @@ export function SessionRow({
 			style={{ paddingLeft: sidebarRowBox(depth).paddingLeft }}
 		>
 			<SessionStatus busy={chat.busy || chat.compacting} />
-			{course && course.count > 0 && (
-				// A span, not a nested button: the row itself is the button.
-				<span
-					role="button"
-					tabIndex={-1}
-					data-testid="course-toggle"
-					aria-label={course.open ? "Hide the course's sessions" : "Show the course's sessions"}
-					aria-expanded={course.open}
-					onClick={(e) => { e.stopPropagation(); onToggleCourse?.(); }}
-					className="-ml-1 flex shrink-0 items-center rounded p-0.5 text-muted-foreground hover:text-foreground"
-				>
-					<ChevronRightIcon className={cn("size-3.5 transition-transform", course.open && "rotate-90")} />
-				</span>
-			)}
 			<span className="min-w-0 flex-1">
 				<span className={cn("block truncate", sidebarNameFont(compact))}>{chat.title}</span>
 				{!compact && <span className="block text-xs text-muted-foreground">{sessionMeta(chat)}</span>}
@@ -508,18 +489,9 @@ function SessionsSidebar() {
 	const tree = useMemo(() => {
 		if (!chats) return null;
 		const include = kindFilter === "all" ? undefined : (c: ChatListItem) => (c.kind ?? "teach") === kindFilter;
-		return buildSessionTree(chats, organization, { query, include, parentOf: (c) => c.parent?.courseId });
+		return buildSessionTree(chats, organization, { query, include });
 	}, [chats, kindFilter, organization, query]);
-	// COURSES: a course row expands to its child sessions — open by default
-	// and always while searching; collapsing is remembered for this window.
-	const [closedCourses, setClosedCourses] = useState<ReadonlySet<string>>(new Set());
-	const isCourseOpen = useCallback((id: string) => searching || !closedCourses.has(id), [searching, closedCourses]);
-	const toggleCourse = useCallback((id: string) => setClosedCourses((previous) => {
-		const next = new Set(previous);
-		if (next.has(id)) next.delete(id); else next.add(id);
-		return next;
-	}), []);
-	const rows = useMemo(() => tree && flattenSessionTree(tree, isFolderOpen, 0, [], isCourseOpen), [tree, isFolderOpen, isCourseOpen]);
+	const rows = useMemo(() => tree && flattenSessionTree(tree, isFolderOpen), [tree, isFolderOpen]);
 	// The keyboard walk follows the visible session rows in tree order.
 	const shown = useMemo(() => rows?.flatMap((r) => r.type === "session" ? [r.session] : []) ?? null, [rows]);
 
@@ -695,12 +667,10 @@ function SessionsSidebar() {
 	// the status poll can't see — no run ever transitions some→none).
 	const onDeleted = useCallback(
 		(id: string, _mode: ChatDeleteMode, graphRevision: number) => {
-			// A course takes its child sessions with it.
-			const gone = new Set([id, ...(chatsRef.current ?? []).filter((c) => c.parent?.courseId === id).map((c) => c.id)]);
-			for (const goneId of gone) clearOpeningPrompt(goneId);
+			clearOpeningPrompt(id);
 			setDeleting(null);
-			setChats((prev) => (prev ? prev.filter((c) => !gone.has(c.id)) : prev));
-			if ([...gone].some((goneId) => pathname === `/chat/${goneId}`)) router.push("/");
+			setChats((prev) => (prev ? prev.filter((c) => c.id !== id) : prev));
+			if (pathname === `/chat/${id}`) router.push("/");
 			window.dispatchEvent(new CustomEvent("lh:graph-revision", { detail: { revision: graphRevision } }));
 		},
 		[pathname, router],
@@ -800,56 +770,7 @@ function SessionsSidebar() {
 		setDeletingFolder({ id, name: folder.name, copy, scope });
 	};
 
-	const sessionRow = (c: ChatListItem, depth: number, course?: { open: boolean; count: number }) => renamingId === c.id ? (
-		<RenameRow
-			chat={c}
-			depth={depth}
-			compact={compactSessionList}
-			onCommit={(next) => void commitRename(c.id, next)}
-			onCancel={() => setRenamingId(null)}
-		/>
-	) : (
-		<SessionRow
-			chat={c}
-			depth={depth}
-			compact={compactSessionList}
-			active={pathname === `/chat/${c.id}`}
-			kbdSelected={kbdId === c.id}
-			course={course}
-			onToggleCourse={course ? () => toggleCourse(c.id) : undefined}
-			onOpen={() => {
-				setKbdIndex(null);
-				router.push(`/chat/${c.id}`);
-			}}
-			onContextMenu={(e) => openContext(e, c)}
-		/>
-	);
-
 	const renderTree = (nodes: SessionTreeNode<ChatListItem>[], depth: number): React.ReactNode => nodes.map((node, index) => {
-		if (node.type === "session" && node.nested) {
-			// A course: the row drags (its children follow it into folders);
-			// the nested child rows never drag on their own.
-			const c = node.session;
-			const placedIn = organization ? placementOf(organization, c.id)?.folderId ?? null : null;
-			const open = isCourseOpen(c.id);
-			return (
-				<div key={c.id} data-testid={`sidebar-course-${c.id}`} className="relative" {...folderDrop.dropProps(placedIn)}>
-					<SourceDragRow kind="source" id={c.id} name={c.title} enabled={Boolean(organization) && renamingId !== c.id}
-						className="relative" style={{ marginLeft: sidebarRowBox(depth).marginLeft }}>
-						{sessionRow(c, depth, { open, count: node.nested.length })}
-					</SourceDragRow>
-					{/* Lessons sit a level in from the course title, joined by a guide. */}
-					{open && node.nested.length > 0 && (
-						<div aria-hidden="true" className="pointer-events-none absolute top-8 bottom-2 w-px bg-border/50" style={{ left: sidebarRail(depth) + 4 }} />
-					)}
-					{open && [...node.nested].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((child) => (
-						<div key={child.id} data-testid="sidebar-course-child" className="relative" style={{ marginLeft: sidebarRowBox(depth + 2).marginLeft }}>
-							{sessionRow(child, depth + 2)}
-						</div>
-					))}
-				</div>
-			);
-		}
 		if (node.type === "session") {
 			const c = node.session;
 			const placedIn = organization ? placementOf(organization, c.id)?.folderId ?? null : null;
@@ -1286,7 +1207,6 @@ function SessionsSidebar() {
 				    by the component itself, lives here for state locality. */}
 				<DeleteSessionDialog
 					chat={deleting}
-					copy={deleting?.kind === "course" ? courseDeleteCopy((chats ?? []).filter((c) => c.parent?.courseId === deleting.id).length) : undefined}
 					onClose={() => setDeleting(null)}
 					onDeleted={onDeleted}
 				/>

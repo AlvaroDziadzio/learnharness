@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
 import type { ChatStore, ChatWriteOptions } from "../core/ports.ts";
-import type { ChatParent, ChatRecord, ChatSettings, ChatSummary, CourseState, CourseTopic, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
+import type { ChatRecord, ChatSettings, ChatSummary, CourseState, CourseTopic, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
 import { sameAntigravityResume, validAntigravityResume, type AntigravityResumeReference, type StoredChatRecord, type StoredSideChatThread } from "../core/antigravity-resume.ts";
 import type { LhMessage } from "../core/native-messages.ts";
@@ -35,7 +35,7 @@ function chatFile(id: string): string {
  *  phase, busy, pendingQuestion) is already announced by turn-started /
  *  turn-settled, which the sidebar refetches on. Silence here is law,
  *  not oversight. */
-function createChat(title: string, kind?: "practice" | "course", parent?: ChatParent): ChatRecord {
+function createChat(title: string, kind?: "practice" | "course"): ChatRecord {
 	const now = new Date().toISOString();
 	const record: ChatRecord = {
 		id: `chat_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 8)}`,
@@ -46,10 +46,8 @@ function createChat(title: string, kind?: "practice" | "course", parent?: ChatPa
 		// Practice sessions carry the marker; teach stays ABSENT (absence
 		// reads as teach — pre-practice records never migrate).
 		...(kind === "practice" ? { kind: "practice" as const } : {}),
-		// A course parent starts with an empty plan and note.
-		...(kind === "course" ? { kind: "course" as const, course: { topics: [], note: "", spawned: {} } } : {}),
-		// Course children only; absence means no parent course.
-		...(parent ? { parent: { courseId: parent.courseId, topicId: parent.topicId } } : {}),
+		// A course starts with an empty syllabus and no notes.
+		...(kind === "course" ? { kind: "course" as const, course: { topics: [], note: "" } } : {}),
 	};
 	fs.mkdirSync(PATHS.chats, { recursive: true });
 	writeChat(record);
@@ -76,21 +74,16 @@ function isJsonObject(value: unknown): value is object {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function validParent(value: unknown): value is ChatParent {
-	return isJsonObject(value) && typeof (value as ChatParent).courseId === "string" && typeof (value as ChatParent).topicId === "string";
-}
-
 function validTopic(value: unknown): value is CourseTopic {
 	const t = value as CourseTopic;
-	return isJsonObject(value) && typeof t.id === "string" && typeof t.title === "string" && typeof t.summary === "string" &&
-		(t.kind === "teach" || t.kind === "practice") && (t.status === "todo" || t.status === "active" || t.status === "done") &&
-		Array.isArray(t.sessionIds) && t.sessionIds.every((id) => typeof id === "string");
+	return isJsonObject(value) && typeof t.id === "string" && typeof t.chapter === "string" && typeof t.title === "string" &&
+		typeof t.summary === "string" && (t.kind === "teach" || t.kind === "practice") &&
+		(t.status === "todo" || t.status === "active" || t.status === "done");
 }
 
 function validCourse(value: unknown): value is CourseState {
 	const c = value as CourseState;
-	return isJsonObject(value) && Array.isArray(c.topics) && c.topics.every(validTopic) && typeof c.note === "string" &&
-		isJsonObject(c.spawned) && Object.values(c.spawned).every((id) => typeof id === "string");
+	return isJsonObject(value) && Array.isArray(c.topics) && c.topics.every(validTopic) && typeof c.note === "string";
 }
 
 function getStoredChat(id: string): StoredChatWithSideResume | null {
@@ -121,11 +114,6 @@ function getStoredChat(id: string): StoredChatWithSideResume | null {
 	))) {
 		console.error(`[chat ${id}] malformed sideChats: expected thread objects with arrays of message objects — refusing to read it`);
 		return null;
-	}
-	// A damaged course link only loses the nesting, never the session.
-	if (record.parent !== undefined && !validParent(record.parent)) {
-		console.error(`[chat ${id}] malformed parent: expected { courseId, topicId } strings — dropping it`);
-		delete record.parent;
 	}
 	// A damaged course state must never be rewritten as if it were empty.
 	if (record.course !== undefined && !validCourse(record.course)) {
@@ -399,8 +387,7 @@ function saveTree(id: string, tree: PlanTree): void {
 	writeChat(record);
 }
 
-/** Course parents: one synchronous read-modify-write of the plan, note and
- *  spawn ledger, so a concurrent turn's saveMessages never loses it and it
+/** Courses: one synchronous read-modify-write of the syllabus and notes, so a concurrent turn's saveMessages never loses it and it
  *  never loses messages. Null when the chat is gone or is not a course.
  *  Silent and not conversation activity, like saveTree. */
 function updateCourse(id: string, update: (course: CourseState) => CourseState): CourseState | null {

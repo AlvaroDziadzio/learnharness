@@ -33,6 +33,7 @@ import { batchRuns, coverageOf, messageViewLines } from "../../core/coverage.ts"
 import { failedOutputCallIds, type LhMessage } from "../../core/native-messages.ts";
 import { prepareAuditorReview } from "../tools/graph.ts";
 import { runSubmitAgent, healStringifiedArrays } from "./submit-agent.ts";
+import { extractionMessages } from "../../core/course.ts";
 
 /**
  * The extraction pipeline (vision §1 construction, 2026-09-02 redesign;
@@ -1375,7 +1376,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 			let record = chatStore.getChat(chatId);
 			if (!record) return { status: "not_found" };
 			clearExtractionError(chatId);
-			let covered = coverageOf(record.messages, graphStore.readCoverage(), chatId);
+			let covered = coverageOf(extractionMessages(record), graphStore.readCoverage(), chatId);
 			if (covered.uncovered.length === 0) return { status: "nothing_uncovered" };
 
 			// Catalog hydration can await the provider connection. Hold source
@@ -1390,7 +1391,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 				record = chatStore.getChat(chatId);
 				if (!record) return { status: "not_found" };
 				if (preparing.controller.signal.aborted) return { status: "cancelled" };
-				covered = coverageOf(record.messages, graphStore.readCoverage(), chatId);
+				covered = coverageOf(extractionMessages(record), graphStore.readCoverage(), chatId);
 				if (covered.uncovered.length === 0) return { status: "nothing_uncovered" };
 			}
 			refuseIfStagesUnready();

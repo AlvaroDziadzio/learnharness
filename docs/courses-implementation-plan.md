@@ -1,5 +1,7 @@
 # Courses: native parent chat with child sessions
 
+**Superseded (2026-12-21)** by [the single-chat course](course-single-chat-plan.md). Kept as the record of the earlier design.
+
 **Status:** implemented, then reframed (2026-12-20) at the owner's request so the course chat is the learner's teacher and sub-chats are its lessons. Where this plan and the reframe differ, the reframe wins:
 
 - The course agent is a teacher persona that talks between lessons; lessons are taught by the same teacher, who never mentions plans, notes or tools.

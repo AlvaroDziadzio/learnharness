@@ -8,9 +8,9 @@ import {
 import { isJobLive } from "../agent/subagents/aborts.ts";
 import { coverageOf } from "../core/coverage.ts";
 import { deleteChatTraces, type ChatDeleteMode, type ChatDeletionStats } from "../core/graph-deletion.ts";
-import { titleFromPrompt, type ChatParent } from "../core/contracts.ts";
+import { titleFromPrompt } from "../core/contracts.ts";
 import { chainsForSelection, formatChainLine } from "../core/chains.ts";
-import { newGraphContextMessage, type GraphContextPick, type LhMarkerMessage, type LhMessage } from "../core/native-messages.ts";
+import { newGraphContextMessage, type GraphContextPick } from "../core/native-messages.ts";
 import { readSettings } from "../store/settings.ts";
 import { graphRevision } from "./graph.ts";
 import { stores } from "./stores.ts";
@@ -20,6 +20,7 @@ import { discardChatDeliveries } from "./jobs.ts";
 import { sideChats } from "./side-chat.ts";
 import { closeLiveAcpSession } from "../agent/antigravity/acp-agent.ts";
 import { projectNativePoseMessages } from "./antigravity-pose.ts";
+import { extractionMessages } from "../core/course.ts";
 
 /**
  * Server-side chat entries for the transport layer (app/api/chats*,
@@ -54,8 +55,7 @@ export function parseGraphContextPicks(raw: unknown): GraphContextPick[] {
 }
 
 /**
- * One native session's birth, shared by the New Session route and course
- * children (server/courses.ts):
+ * One native session's birth (the New Session route):
  *
  * PER-SESSION MODELS (owner, 2026-09-28): a session owns its model +
  * thinking level from birth — stamped verbatim from the STRONG slot, the
@@ -65,10 +65,9 @@ export function parseGraphContextPicks(raw: unknown): GraphContextPick[] {
  * stamp; the turn gate's 503 models_not_configured envelope refuses honestly
  * until the setup flow fills the slot.
  *
- * The session's context rides the CREATION as separate custom messages
- * before the learner's first user message: a course brief first, then the
- * map context (owner, 2026-10-04) — the picked propositions plus the
- * reasoning chains among them. The picks carry their own name/statement
+ * The session's map context (owner, 2026-10-04) rides the CREATION as a
+ * custom message before the learner's first user message — the picked
+ * propositions plus the reasoning chains among them. The picks carry their own name/statement
  * (what the learner saw at pick time); the chains derive from the CURRENT
  * graph snapshot.
  */
@@ -76,10 +75,8 @@ export function createNativeSession(options: {
 	title: string;
 	kind?: "practice" | "course";
 	picks?: readonly GraphContextPick[];
-	parent?: ChatParent;
-	brief?: LhMarkerMessage;
 }): { id: string; title: string } {
-	const chat = createChat(titleFromPrompt(options.title || "Untitled session"), options.kind, options.parent);
+	const chat = createChat(titleFromPrompt(options.title || "Untitled session"), options.kind);
 	const strong = readSettings()?.models?.strong;
 	if (strong?.model) {
 		stores.chatStore.saveSettings(chat.id, {
@@ -87,8 +84,6 @@ export function createNativeSession(options: {
 			thinkingLevel: strong.thinkingLevel,
 		});
 	}
-	const seeds: LhMessage[] = [];
-	if (options.brief) seeds.push(options.brief);
 	const picks = options.picks ?? [];
 	if (picks.length > 0) {
 		const byId = new Map(stores.graphStore.readNodes().map((n) => [n.id, n]));
@@ -96,9 +91,8 @@ export function createNativeSession(options: {
 		const chainLines = chainsForSelection(pickedNodes, stores.graphStore.readChains()).map((c) =>
 			formatChainLine(c, Object.fromEntries(byId)),
 		);
-		seeds.push(newGraphContextMessage(picks, chainLines));
+		stores.chatStore.saveMessages(chat.id, [newGraphContextMessage(picks, chainLines)]);
 	}
-	if (seeds.length > 0) stores.chatStore.saveMessages(chat.id, seeds);
 	return { id: chat.id, title: chat.title };
 }
 export type { ChatDeleteMode, ChatDeletionStats } from "../core/graph-deletion.ts";
@@ -174,11 +168,9 @@ export function runningWorkBlocker(chatId: string): Extract<ChatDeleteOutcome, {
 }
 
 export async function deleteChatSession(chatId: string, mode: ChatDeleteMode): Promise<ChatDeleteOutcome> {
-	const target = stores.chatStore.getChat(chatId);
-	if (!target) {
+	if (!stores.chatStore.getChat(chatId)) {
 		return { ok: false, status: 404, code: "not_found", error: "No such session" };
 	}
-	if (target.kind === "course") return deleteCourseSession(chatId, mode);
 	const blocker = runningWorkBlocker(chatId);
 	if (blocker) return blocker;
 	if (extractionStatuses().some((run) => run.chatId === chatId)) {
@@ -243,32 +235,6 @@ export function deleteIdleChatRecord(chatId: string): Extract<ChatDeleteOutcome,
 	return { ok: true };
 }
 
-/** A course deletes with its children (owner, courses plan): the same gates
- *  and wind-down for all of them, then ONE synchronous block — children
- *  first, the course last, so a crash never leaves children without the
- *  course they nest under. The chosen mode applies to every session. */
-async function deleteCourseSession(courseId: string, mode: ChatDeleteMode): Promise<ChatDeleteOutcome> {
-	const ids = () => [...stores.chatStore.listChats().filter((c) => c.parent?.courseId === courseId).map((c) => c.id), courseId];
-	const settled = await settleChatsForDeletion(ids());
-	if (settled) return settled.failure;
-	const all = ids();
-	for (const id of all) {
-		const late = runningWorkBlocker(id);
-		if (late) return late;
-	}
-	const stats: ChatDeletionStats = { nodesRemoved: 0, chainsRemoved: 0, coverageRemoved: 0, checkpointsRemoved: 0 };
-	let jobsRemoved = 0;
-	for (const id of all) {
-		const one = finishChatDeletion(id, mode);
-		stats.nodesRemoved += one.stats.nodesRemoved;
-		stats.chainsRemoved += one.stats.chainsRemoved;
-		stats.coverageRemoved += one.stats.coverageRemoved;
-		stats.checkpointsRemoved += one.stats.checkpointsRemoved;
-		jobsRemoved += one.jobsRemoved;
-	}
-	return { ok: true, mode, stats, jobsRemoved, graphRevision: graphRevision() };
-}
-
 function finishChatDeletion(chatId: string, mode: ChatDeleteMode): Extract<ChatDeleteOutcome, { ok: true }> {
 	// THE SYNC BLOCK — no awaits below (see the doc comment). Order:
 	// ledgers → jobs → the chat record.
@@ -323,7 +289,7 @@ export function sessionCoverage(chatId: string): SessionCoverage | null {
 	const entries = stores.graphStore.readCoverage();
 	// Wave B: the record is native history — coverage reads through the
 	// projection (same view the extraction pipeline folds).
-	const cov = coverageOf(record.messages, entries, chatId);
+	const cov = coverageOf(extractionMessages(record), entries, chatId);
 	let lastFoldedAt: string | null = null;
 	for (const entry of entries) {
 		if (entry.chatId !== chatId) continue;

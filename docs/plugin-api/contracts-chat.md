@@ -7,7 +7,6 @@
 - [CallUsage](#callusage) — supporting declaration
 - [ChatKind](#chatkind) — supporting declaration
 - [ChatListItem](#chatlistitem)
-- [ChatParent](#chatparent) — supporting declaration
 - [ChatRecord](#chatrecord)
 - [ChatSettings](#chatsettings) — supporting declaration
 - [ChatSummary](#chatsummary) — supporting declaration
@@ -144,36 +143,6 @@ Supplied by the live compaction registry, not by saved compaction markers.
 compacting: boolean;
 ```
 
-## ChatParent
-
-Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
-
-A course child's link to its parent.
-
-```ts
-export interface ChatParent {
-    courseId: string;
-    topicId: string;
-}
-```
-
-**Member index** (including nested object members; inherited members are defined in the linked base types):
-
-- [courseId](#chatparent-courseid)
-- [topicId](#chatparent-topicid)
-
-### ChatParent courseId
-
-```ts
-courseId: string;
-```
-
-### ChatParent topicId
-
-```ts
-topicId: string;
-```
-
 ## ChatRecord
 
 Public SDK type, exported as `ChatRecord`. Import with `import type`; the SDK has no runtime exports.
@@ -192,7 +161,6 @@ export interface ChatRecord {
     imageSnapshots?: Record<string, ImageSnapshot>;
     kind?: ChatKind;
     course?: CourseState;
-    parent?: ChatParent;
     tree?: PlanTree;
     turns?: TurnUsage[];
     extractions?: ExtractionRunUsage[];
@@ -202,7 +170,7 @@ export interface ChatRecord {
 }
 ```
 
-**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatParent](contracts-chat.md#chatparent), [ChatSettings](contracts-chat.md#chatsettings), [CourseState](contracts-chat.md#coursestate), [ExtractionRunUsage](contracts-chat.md#extractionrunusage), [ImageSnapshot](contracts-chat.md#imagesnapshot), [LhMessage](native-messages.md#lhmessage), [PlanTree](contracts-plan.md#plantree), [SideChatThread](contracts-chat.md#sidechatthread), [TurnUsage](contracts-chat.md#turnusage).
+**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [CourseState](contracts-chat.md#coursestate), [ExtractionRunUsage](contracts-chat.md#extractionrunusage), [ImageSnapshot](contracts-chat.md#imagesnapshot), [LhMessage](native-messages.md#lhmessage), [PlanTree](contracts-plan.md#plantree), [SideChatThread](contracts-chat.md#sidechatthread), [TurnUsage](contracts-chat.md#turnusage).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -214,7 +182,6 @@ export interface ChatRecord {
 - [imageSnapshots](#chatrecord-imagesnapshots)
 - [kind](#chatrecord-kind)
 - [course](#chatrecord-course)
-- [parent](#chatrecord-parent)
 - [tree](#chatrecord-tree)
 - [turns](#chatrecord-turns)
 - [extractions](#chatrecord-extractions)
@@ -270,18 +237,10 @@ kind?: ChatKind;
 
 ### ChatRecord course
 
-Course parents only: the plan, note and spawn ledger.
+Courses only: the syllabus and the teacher's notes on the learner.
 
 ```ts
 course?: CourseState;
-```
-
-### ChatRecord parent
-
-Course children only: the parent course and topic.
-
-```ts
-parent?: ChatParent;
 ```
 
 ### ChatRecord tree
@@ -415,7 +374,6 @@ export interface ChatSummary {
     createdAt: string;
     updatedAt: string;
     kind: ChatKind;
-    parent?: ChatParent;
     messageCount: number;
     phase: Phase3;
     pendingQuestion: boolean;
@@ -424,7 +382,7 @@ export interface ChatSummary {
 }
 ```
 
-**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatParent](contracts-chat.md#chatparent), [ChatSettings](contracts-chat.md#chatsettings), [Phase3](phases.md#phase3).
+**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [Phase3](phases.md#phase3).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -433,7 +391,6 @@ export interface ChatSummary {
 - [createdAt](#chatsummary-createdat)
 - [updatedAt](#chatsummary-updatedat)
 - [kind](#chatsummary-kind)
-- [parent](#chatsummary-parent)
 - [messageCount](#chatsummary-messagecount)
 - [phase](#chatsummary-phase)
 - [pendingQuestion](#chatsummary-pendingquestion)
@@ -470,14 +427,6 @@ Normalized kind (absent record field reads as teach).
 
 ```ts
 kind: ChatKind;
-```
-
-### ChatSummary parent
-
-Course children: the parent course (the sidebar nests them under it).
-
-```ts
-parent?: ChatParent;
 ```
 
 ### ChatSummary messageCount
@@ -523,14 +472,13 @@ settings?: ChatSettings;
 
 Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
 
-A course parent's own state. The plan is structured; the note is one
-free-text document whose copy rides every child's brief at creation.
+A course's own state. Which lessons ran, and their notes and plans, live
+in the transcript (core/course.ts); this is the plan and the notes.
 
 ```ts
 export interface CourseState {
     topics: CourseTopic[];
     note: string;
-    spawned: Record<string, string>;
 }
 ```
 
@@ -540,7 +488,6 @@ export interface CourseState {
 
 - [topics](#coursestate-topics)
 - [note](#coursestate-note)
-- [spawned](#coursestate-spawned)
 
 ### CourseState topics
 
@@ -550,51 +497,51 @@ topics: CourseTopic[];
 
 ### CourseState note
 
-The course note ("" until the course agent writes one).
+The teacher's notes on the learner ("" until it writes some).
 
 ```ts
 note: string;
-```
-
-### CourseState spawned
-
-offer_lesson call id → the lesson it created. A second click on the
-same next-lesson card opens the existing child.
-
-```ts
-spawned: Record<string, string>;
 ```
 
 ## CourseTopic
 
 Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
 
-One topic of a course parent's plan, written by the course agent's tools.
+One lesson of a course's syllabus, written by the course teacher's tools.
+Lessons group into chapters by their `chapter` title, in syllabus order.
 
 ```ts
 export interface CourseTopic {
     id: string;
+    chapter: string;
     title: string;
     summary: string;
     kind: "teach" | "practice";
     status: "todo" | "active" | "done";
-    sessionIds: string[];
 }
 ```
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
 - [id](#coursetopic-id)
+- [chapter](#coursetopic-chapter)
 - [title](#coursetopic-title)
 - [summary](#coursetopic-summary)
 - [kind](#coursetopic-kind)
 - [status](#coursetopic-status)
-- [sessionIds](#coursetopic-sessionids)
 
 ### CourseTopic id
 
 ```ts
 id: string;
+```
+
+### CourseTopic chapter
+
+The chapter this lesson belongs to (the index groups by it).
+
+```ts
+chapter: string;
 ```
 
 ### CourseTopic title
@@ -619,14 +566,6 @@ kind: "teach" | "practice";
 
 ```ts
 status: "todo" | "active" | "done";
-```
-
-### CourseTopic sessionIds
-
-Child sessions started for this topic, oldest first.
-
-```ts
-sessionIds: string[];
 ```
 
 ## ExtractionRunUsage

@@ -45,9 +45,8 @@ async function* savedEvidence(
 ): AsyncGenerator<SavedEvidence | null> {
 	for await (const record of readSavedChatsForEvidence(MAX_SAVED_FILE_BYTES, signal, options)) {
 		if (!record) { yield null; continue; }
-		const kind = record.kind === undefined ? "teach" : record.kind;
-		// Course parents plan; their children hold the learning evidence.
-		if (kind === "course") continue;
+		// A course's lessons are teaching evidence like a teach session's.
+		const kind = record.kind === undefined || record.kind === "course" ? "teach" : record.kind;
 		const createdAt = asIso(record.createdAt);
 		const updatedAt = asIso(record.updatedAt);
 		if ((kind !== "teach" && kind !== "practice") || !createdAt || !updatedAt) { yield null; continue; }

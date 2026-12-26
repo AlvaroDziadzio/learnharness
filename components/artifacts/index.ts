@@ -8,7 +8,7 @@ import { ImageCard } from "@/components/artifacts/image-card";
 import { ProbeDoneCard } from "@/components/artifacts/probe-done-card";
 import { ToolCallCard } from "@/components/artifacts/tool-call-card";
 import { ProblemCard, ConcludeCard } from "@/components/practice-cards";
-import { NextLessonCard, SyllabusCard } from "@/components/course-cards";
+import { EndLessonCard, NextLessonCard, SyllabusCard } from "@/components/course-cards";
 
 /**
  * Artifact renderer registry — the extension point for tool-part UI.
@@ -56,17 +56,19 @@ export const artifactRenderers: Record<string, ComponentType<ArtifactPartProps>>
 	list_sessions: ToolCallCard,
 	list_propositions: ToolCallCard,
 	// Courses: the teacher shows the syllabus and offers each lesson as a
-	// card. Its bookkeeping renders nothing once settled (HIDDEN_TOOLS).
+	// card; a lesson closes with a divider. Its bookkeeping renders nothing
+	// once settled (HIDDEN_TOOLS).
 	set_syllabus: SyllabusCard,
 	offer_lesson: NextLessonCard,
+	end_lesson: EndLessonCard,
 };
 
 /** Built-in calls that settle to nothing in the transcript, like plan_init:
- *  a course teacher's bookkeeping (topic status, notes on the learner, notes
- *  left in or written from a lesson, rereading a lesson). A teacher keeps
- *  these to themself; the learner sees their effect, not the paperwork. */
+ *  a course teacher's bookkeeping (syllabus status, notes on the learner,
+ *  rereading a lesson). A teacher keeps these to themself; the learner sees
+ *  their effect (the course index), not the paperwork. */
 export const HIDDEN_TOOLS: ReadonlySet<string> = new Set([
-	"plan_init", "update_topic", "write_learner_notes", "leave_lesson_note", "read_lesson", "write_lesson_notes",
+	"plan_init", "update_topic", "write_learner_notes", "read_lesson",
 ]);
 
 function isDispatchArtifact(Builtin: ComponentType<ArtifactPartProps>) {

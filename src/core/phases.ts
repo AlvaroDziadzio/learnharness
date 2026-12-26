@@ -46,16 +46,9 @@ function isTeachQuestionPart(part: PhaseMessage["parts"][number]): boolean {
 	return (part.type === "tool-quiz" || part.type === "tool-explain") && taggedNodeId(part.input);
 }
 
-/** A course child that skips the probe opens in planning (its brief
- *  projects to message 0's data-course-brief part — core/view.ts). */
-function initialPhase(messages: readonly PhaseMessage[]): Phase3 {
-	const brief = messages[0]?.parts?.[0] as { type?: string; data?: { probe?: unknown } } | undefined;
-	return brief?.type === "data-course-brief" && brief.data?.probe === false ? "plan" : "probe";
-}
-
 /** The phase at `upToIndex` (inclusive; default: the last message). */
 export function phaseAt3(messages: readonly PhaseMessage[], upToIndex?: number): Phase3 {
-	let phase = initialPhase(messages);
+	let phase: Phase3 = "probe";
 	const last = Math.min(upToIndex ?? messages.length - 1, messages.length - 1);
 	for (let i = 0; i <= last; i++) {
 		phase = advance(phase, messages[i]?.parts);
@@ -70,6 +63,9 @@ function advance(
 ): Phase3 {
 	if (!parts) return phase;
 	for (const part of parts) {
+		// A course lesson skips the probe: every lesson-start (core/view.ts
+		// data-lesson-start) opens a fresh planning phase for its own plan.
+		if (part.type === "data-lesson-start") { phase = "plan"; continue; }
 		// STRICTLY SEQUENTIAL: probe → plan only via a concluded probe_done,
 		// plan → teach only via the first nodeId-tagged quiz CALL (the call,
 		// not its answer — an errored-and-retried call still proves teaching
@@ -135,7 +131,7 @@ export function teachStepIndex(
  */
 export function phaseTimeline(messages: readonly PhaseMessage[]): Phase3[] {
 	const out: Phase3[] = [];
-	let phase = initialPhase(messages);
+	let phase: Phase3 = "probe";
 	for (let i = 0; i < messages.length; i++) {
 		phase = advance(phase, messages[i]?.parts);
 		out.push(phase);
@@ -145,7 +141,7 @@ export function phaseTimeline(messages: readonly PhaseMessage[]): Phase3[] {
 
 // ─── the native fold (Wave D: record-side phase over LhMessage[]) ───────────
 
-import { probeDoneResultIds, probeSkippedByBrief, type LhMessage } from "./native-messages.ts";
+import { probeDoneResultIds, type LhMessage } from "./native-messages.ts";
 
 /** The phase at `upToIndex` (inclusive; default: the last message) of a
  *  NATIVE record. probe→plan advances at the probe_done call's clean
@@ -153,14 +149,15 @@ import { probeDoneResultIds, probeSkippedByBrief, type LhMessage } from "./nativ
  *  nodeId-tagged quiz CALL (mirrors the view fold — same seam, native
  *  shape). */
 export function phaseAt3Lh(messages: readonly LhMessage[], upToIndex?: number): Phase3 {
-	// A course child that skips the probe opens in planning.
-	let phase: Phase3 = probeSkippedByBrief(messages) ? "plan" : "probe";
+	let phase: Phase3 = "probe";
 	const last = Math.min(upToIndex ?? messages.length - 1, messages.length - 1);
 	const concluded = probeDoneResultIds(messages.slice(0, last + 1));
 	for (let i = 0; i <= last; i++) {
 		const m = messages[i]!;
 		const role = (m as { role?: string }).role;
-		if (role === "toolResult") {
+		// Each course lesson starts its own planning phase (no probe).
+		if (role === "custom" && (m as { customType?: string }).customType === "lesson-start") phase = "plan";
+		else if (role === "toolResult") {
 			if (phase === "probe" && concluded.has(m.id)) phase = "plan";
 		} else if (role === "assistant") {
 			const content = (m as { content?: ReadonlyArray<{ type?: string; name?: string; arguments?: unknown }> }).content ?? [];

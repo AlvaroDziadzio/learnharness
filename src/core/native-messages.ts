@@ -76,10 +76,10 @@ export interface LhMarkerMessage {
 	role: "custom";
 	customType:
 		| "graph-context"
-		| "course-brief"
-		| "course-report"
-		| "course-guidance"
-		| "course-return"
+		| "lesson-start"
+		| "resume-offer"
+		| "resume"
+		| "course-context"
 		| "probe-handoff"
 		| "subagent-steer"
 		| "subagent-abort"
@@ -157,9 +157,9 @@ export function isSideQuestionMarker(m: LhMessage | AgentMessage | undefined): b
 export function isNeutralTailMarker(m: LhMessage | AgentMessage | undefined): boolean {
 	if ((m as { role?: string } | undefined)?.role !== "custom") return false;
 	const type = (m as LhMarkerMessage).customType;
-	// Course reports and guidance land quietly (server/courses.ts): no fold may react to them.
+	// The recap card is UI only (core/course.ts): no fold may react to it.
 	return type === "side-question" || type === "side-question-told" || type === "compaction" || type === "plan-block" ||
-		type === "course-report" || type === "course-guidance";
+		type === "resume-offer";
 }
 
 function tailIgnoringNeutralMarkers<T>(messages: readonly T[]): readonly T[] {
@@ -720,7 +720,7 @@ export function toLlmMessages(messages: readonly AgentMessage[]): Message[] {
 			// UI-only markers: plan blocks, and problem dismissals (the
 			// synthesized conclude pair carries the model's face).
 			// Empty side markers carry no model-facing exchange.
-			if (marker.customType === "plan-block" || marker.customType === "problem-dismissed") continue;
+			if (marker.customType === "plan-block" || marker.customType === "problem-dismissed" || marker.customType === "resume-offer") continue;
 			if (marker.customType === "side-question" && !marker.content) continue;
 			// The head supersedes every compaction marker, not only its own
 			// stored position. Without a resolved head, preserve the existing
@@ -970,24 +970,13 @@ export function probeDoneResultIds(messages: readonly LhMessage[]): Set<string> 
 /** The probe→teach construction seam (chat-handler and the tool guard):
  *  only a concluded call plus a matching successful result means teach. */
 export function hasProbeDone(messages: readonly LhMessage[]): boolean {
-	return probeSkippedByBrief(messages) || probeDoneResultIds(messages).size > 0;
+	return startsLesson(messages) || probeDoneResultIds(messages).size > 0;
 }
 
-/** A course child whose brief says `probe: false` starts at the teacher:
- *  the brief stands in for the probe (core/course.ts). */
-export function probeSkippedByBrief(messages: readonly LhMessage[]): boolean {
-	const first = messages[0];
-	return first?.role === "custom" && first.customType === "course-brief" &&
-		(first.details as { probe?: unknown } | null)?.probe === false;
-}
-
-/** Does a course child still owe its tutor-first opening? True when
- *  message 0 is the course brief and no conversation exists yet; the client
- *  then sends {type:"open"} (the server rechecks it). */
-export function openingOwed(messages: readonly LhMessage[]): boolean {
-	const first = messages[0];
-	return first?.role === "custom" && first.customType === "course-brief" &&
-		!messages.some((m) => m.role === "user" || m.role === "assistant");
+/** Course lessons skip the probe: a lesson-start marker stands in for it
+ *  (core/course.ts), so the lesson's teacher starts at planning. */
+export function startsLesson(messages: readonly LhMessage[]): boolean {
+	return messages.some((m) => m.role === "custom" && m.customType === "lesson-start");
 }
 
 /** Every toolResult id in the record — answer-event validation (the call
@@ -1055,9 +1044,9 @@ export function nativeInputCause(message: AgentMessage, history: readonly AgentM
 	if (message.role === "system" || message.role === "assistant") return "neutral";
 	if (message.role === "custom") {
 		if (["probe-handoff", "subagent-steer", "subagent-abort"].includes(message.customType)) return "automatic";
-		// "Back to course" is the learner's click; it authorizes the parent's reply.
-		if (["practice-thinking", "plugin-problem-submission", "practice-next", "course-return"].includes(message.customType)) return "learner";
-		return ["graph-context", "course-brief", "course-report", "course-guidance", "plan-block", "problem-dismissed", "compaction", "side-question", "side-question-told"].includes(message.customType) ? "neutral" : "unrecognizable";
+		// Starting a lesson and answering the recap card are the learner's clicks.
+		if (["practice-thinking", "plugin-problem-submission", "practice-next", "lesson-start", "resume"].includes(message.customType)) return "learner";
+		return ["graph-context", "resume-offer", "course-context", "plan-block", "problem-dismissed", "compaction", "side-question", "side-question-told"].includes(message.customType) ? "neutral" : "unrecognizable";
 	}
 	if (message.role === "toolResult") {
 		const pluginAnswer = readPluginQuestionAnswer(message.details);
