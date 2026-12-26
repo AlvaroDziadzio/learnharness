@@ -39,7 +39,7 @@ import { quizInputObject, quizInputProblems } from "../core/question-core.ts";
 import { QUERY_SESSIONS_TOOL, QUESTION_TOOLS, TOGGLEABLE_TOOLS, type EnabledTools } from "../core/pending.ts";
 import type { PluginToolContext } from "../core/plugins.ts";
 import { toLlmMessages, nativeInputCause, PRACTICE_PROBLEM_TOOL } from "../core/native-messages.ts";
-import { COURSE_TOOL, courseOf, END_LESSON_TOOL, projectCourseContext } from "../core/course.ts";
+import { COURSE_TOOL, courseLlmMessages, courseOf, END_LESSON_TOOL } from "../core/course.ts";
 import type { ChatGPTRequestCycle } from "./chatgpt-request-cycle.ts";
 import { usageWasAdmitted } from "./subscription-request-cycle.ts";
 import { PluginQuestionLedger, type NativePluginQuestionContribution } from "./plugin-question-tools.ts";
@@ -422,7 +422,7 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 		convertToLlm: opts.course
 			? (messages: AgentMessage[]) => {
 					const record = opts.course!.chatStore.getChat(opts.course!.chatId);
-					return toLlmMessages(projectCourseContext(messages, opts.course!.title, courseOf(record ?? {})));
+					return courseLlmMessages(messages, opts.course!.title, courseOf(record ?? {}));
 				}
 			: toLlmMessages,
 		...(opts.contextUpdates ? { prepareNextTurnWithContext: ({ context }: { context: { messages: AgentMessage[] } }) => {

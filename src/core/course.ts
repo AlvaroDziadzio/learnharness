@@ -20,9 +20,10 @@
  */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { Message } from "@earendil-works/pi-ai";
 import type { CourseState, CourseTopic } from "./contracts/chat.ts";
 import type { PlanNodeStatus, PlanTree } from "./contracts/plan.ts";
-import { isNeutralTailMarker, newMessageId, type LhMarkerMessage, type LhMessage } from "./native-messages.ts";
+import { isNeutralTailMarker, newMessageId, toLlmMessages, type LhMarkerMessage, type LhMessage } from "./native-messages.ts";
 
 /** The course teacher's tools (agent/tools/course.ts). */
 export const COURSE_TOOL = {
@@ -299,6 +300,32 @@ export function courseSyllabusOf(messages: readonly LhMessage[]): CourseTopic[] 
 	return topics;
 }
 
+// ─── compaction ──────────────────────────────────────────────────────────────
+
+/** The part of the chat the model is working in, and all that compaction may
+ *  measure, cut or summarize: the current lesson after its start marker, or
+ *  (between lessons) the course talk without the finished lessons. A finished
+ *  lesson's messages, compaction markers included, never reach another part. */
+export function courseWindow(messages: readonly LhMessage[]): LhMessage[] {
+	const runs = lessonsOf(messages);
+	const last = runs.at(-1);
+	if (last && !last.end) return messages.slice(last.startIndex + 1);
+	const out: LhMessage[] = [];
+	let index = 0;
+	for (const run of runs) {
+		out.push(...messages.slice(index, run.startIndex));
+		index = (run.endIndex ?? run.startIndex) + 1;
+	}
+	out.push(...messages.slice(index));
+	return out;
+}
+
+/** Did this part of the chat write a plan map? The record keeps the last
+ *  lesson's tree until the next one writes its own. */
+export function wrotePlan(messages: readonly LhMessage[]): boolean {
+	return messages.some((m) => m.role === "toolResult" && m.toolName === "plan_init" && !m.isError && (m.details as { ok?: unknown } | null | undefined)?.ok === true);
+}
+
 // ─── extraction ──────────────────────────────────────────────────────────────
 
 /** The messages extraction reads. A course feeds the knowledge map from its
@@ -393,7 +420,7 @@ function withGapNotes(messages: readonly AgentMessage[]): AgentMessage[] {
  *   replaced by one line naming it (its notes are in the context block).
  *
  * The leading system message (request chrome) always stays first. Time
- * notes mark long gaps. toLlmMessages then applies compaction as usual.
+ * notes mark long gaps. courseLlmMessages then applies compaction.
  */
 export function projectCourseContext(messages: readonly AgentMessage[], title: string, course: CourseState): AgentMessage[] {
 	const leading = (messages[0] as { role?: string } | undefined)?.role === "system" ? [messages[0]!] : [];
@@ -416,6 +443,17 @@ export function projectCourseContext(messages: readonly AgentMessage[], title: s
 	}
 	kept.push(...(body.slice(index) as AgentMessage[]));
 	return [...leading, context, ...withGapNotes(kept)];
+}
+
+/** The course projection on the wire. Compaction cuts only the current part
+ *  of the chat: the context block and the lesson's start marker (the
+ *  teacher's plan for it) always stay ahead of the summary. */
+export function courseLlmMessages(messages: readonly AgentMessage[], title: string, course: CourseState): Message[] {
+	const projected = projectCourseContext(messages, title, course);
+	const leading = (messages[0] as { role?: string } | undefined)?.role === "system" ? 1 : 0;
+	const inLesson = courseRoleOf(messages.slice(leading) as readonly LhMessage[]) !== "course";
+	const pinned = leading + 1 + (inLesson ? 1 : 0);
+	return [...toLlmMessages(projected.slice(0, pinned)), ...toLlmMessages(projected.slice(pinned))];
 }
 
 export function courseOf(record: { course?: CourseState }): CourseState {

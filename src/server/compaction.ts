@@ -33,6 +33,9 @@ import {
 	activeCompactionOf,
 	buildCompactionPrompt,
 	compactionCutIndex,
+	courseLlmMessages,
+	courseOf,
+	courseWindow,
 	COMPACTION_RESERVE_TOKENS,
 	estimateContextTokens,
 	estimateTokens,
@@ -40,6 +43,7 @@ import {
 	planTreeToText,
 	serializeForSummary,
 	toLlmMessages,
+	wrotePlan,
 	type CompactionDetails,
 	type ChatRecord,
 	type LhMessage,
@@ -177,6 +181,16 @@ export function projectedContextTokens(messages: readonly LhMessage[], systemPro
 	return estimateTokens(toLlmMessages(messages as readonly AgentMessage[]) as unknown as readonly LhMessage[], model) + systemPromptTokens;
 }
 
+/** projectedContextTokens for a saved chat. A course's model sees only the
+ *  current lesson or the course talk, so only that part counts: another
+ *  part's usage or compaction marker says nothing about the next request. */
+export function chatContextTokens(record: Pick<ChatRecord, "kind" | "title" | "course">, messages: readonly LhMessage[], systemPromptTokens: number, model?: PiEngine["model"]): number {
+	if (record.kind !== "course") return projectedContextTokens(messages, systemPromptTokens, model);
+	const est = estimateContextTokens(courseWindow(messages), model);
+	if (est.lastUsageIndex !== null) return est.tokens;
+	return estimateTokens(courseLlmMessages(messages as readonly AgentMessage[], record.title, courseOf(record)) as unknown as readonly LhMessage[], model) + systemPromptTokens;
+}
+
 // ─── the compaction run ─────────────────────────────────────────────────────
 
 /** Run one compaction for the chat (the registry mutex is HELD by the
@@ -192,9 +206,10 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 	if (isTurnRunning(chatId)) return;
 	const record = deps.chatStore.getChat(chatId);
 	if (!record) return;
-	const messages = record.messages;
+	// A course compacts only the part its model sees (core/course.ts).
+	const messages = record.kind === "course" ? courseWindow(record.messages) : record.messages;
 	const model = deps.includeReasoning ? deps.engine.model : undefined;
-	const tokensBefore = projectedContextTokens(deps.projectMessages?.(record) ?? messages, deps.systemPromptTokens, model);
+	const tokensBefore = chatContextTokens(record, deps.projectMessages?.(record) ?? record.messages, deps.systemPromptTokens, model);
 	if (tokensBefore <= deps.thresholdTokens) return; // settled beneath while we waited
 
 	const cut = compactionCutIndex(messages, undefined, model);
@@ -238,7 +253,7 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 
 		prompt = buildCompactionPrompt({
 			spanText: fullSpan,
-			planTreeText: planTreeToText(record.tree, messages),
+			planTreeText: planTreeToText(record.kind === "course" && !wrotePlan(messages) ? undefined : record.tree, messages),
 			kind: deps.kind,
 		});
 	} catch (err) {
@@ -266,7 +281,7 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 		// matches compacting first and acting after (#518).
 		const current = deps.chatStore.getChat(chatId);
 		if (!current) throw new Error(`Chat not found: ${chatId}`);
-		const end = messages.length;
+		const end = record.messages.length;
 		deps.chatStore.saveMessages(chatId, [...current.messages.slice(0, end), marker, ...current.messages.slice(end)]);
 		// The money channel: the summary is a real model call on the
 		// session's own engine — its usage keys to the marker (provenance:
@@ -326,7 +341,7 @@ export async function ensureCompacted(deps: CompactionDeps, chatId: string): Pro
 	const record = deps.chatStore.getChat(chatId);
 	if (!record) return;
 	const model = deps.includeReasoning ? deps.engine.model : undefined;
-	if (projectedContextTokens(deps.projectMessages?.(record) ?? record.messages, deps.systemPromptTokens, model) <= deps.thresholdTokens) return;
+	if (chatContextTokens(record, deps.projectMessages?.(record) ?? record.messages, deps.systemPromptTokens, model) <= deps.thresholdTokens) return;
 	const admitted = state().inFlight.get(chatId);
 	if (admitted) {
 		await admitted;
@@ -355,7 +370,7 @@ export function kickCompaction(buildDeps: () => CompactionDeps | null, chatId: s
 	if (!deps || deps.engine.model.provider === ANTIGRAVITY_PROVIDER || deps.canStart?.() === false) return;
 	const record = deps.chatStore.getChat(chatId);
 	if (!record) return;
-	if (projectedContextTokens(record.messages, deps.systemPromptTokens, deps.includeReasoning ? deps.engine.model : undefined) <= deps.thresholdTokens) return;
+	if (chatContextTokens(record, record.messages, deps.systemPromptTokens, deps.includeReasoning ? deps.engine.model : undefined) <= deps.thresholdTokens) return;
 	const run = compact(deps, chatId);
 	state().inFlight.set(chatId, run);
 	void run.finally(() => {

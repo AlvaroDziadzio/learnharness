@@ -27,6 +27,7 @@ const { projectView } = await import("../src/core/view.ts");
 const { courseTools, endLessonTool } = await import("../src/agent/tools/course.ts");
 const server = await import("../src/server/courses.ts");
 const { beginTurn, endTurn } = await import("../src/server/turn-liveness.ts");
+const { ensureCompacted, chatContextTokens } = await import("../src/server/compaction.ts");
 
 after(() => fs.rmSync(TMP_DATA, { recursive: true, force: true }));
 
@@ -306,5 +307,98 @@ describe("course tools", () => {
 		assert.equal(server.promptAgentOf({ kind: "course", messages: offered() }), "course");
 		assert.equal(server.promptAgentOf({ kind: "course", messages: start(offered()) }), "teacher");
 		assert.equal(server.compactionKindOf({ kind: "course", messages: start(offered("offer_p", "practice"), "offer_p") }), "practice");
+	});
+});
+
+describe("compaction in a long course", () => {
+	const THRESHOLD = 60_000;
+	const SYSTEM_TOKENS = 100;
+	const usage = (total: number) => ({ input: total, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: total, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+	const words = (word: string, tokens: number) => `${word} `.repeat(Math.ceil((tokens * 4) / (word.length + 1)));
+	/** A tutor and learner exchange of about `tokens` tokens; `context` is the usage the provider reported. */
+	const exchange = (word: string, tokens: number, context = 0) =>
+		[{ ...(assistant([text(words(word, tokens))]) as object), usage: usage(context) }, { ...newUserMessage(`ok ${word}`), timestamp: 0 }] as never[];
+	const exchanges = (word: string, count: number, context = 0) => Array.from({ length: count }, () => exchange(word, 10_000, context)).flat() as never[];
+	const offer = (id: string, topicId: string) =>
+		[assistant([call(id, "offer_lesson")]), toolResult(id, "offer_lesson", { ...offerDetails(topicId), plan: `Plan for ${topicId}.` })] as never[];
+	const lesson = (messages: never[], id: string) => start([...messages, ...offer(id, id)] as never[], id);
+	const goal = [{ ...newUserMessage("I want to learn calculus"), timestamp: 0 }] as never[];
+
+	function saved(messages: never[]) {
+		const chat = chatStore.createChat("Calculus", "course");
+		chatStore.saveMessages(chat.id, messages);
+		return chat.id;
+	}
+	async function compact(chatId: string): Promise<string[]> {
+		const prompts: string[] = [];
+		await ensureCompacted({
+			chatStore, engine: { model: { provider: "x", id: "x" } } as never, modelId: "x:x", kind: "teach", thresholdTokens: THRESHOLD, systemPromptTokens: SYSTEM_TOKENS,
+			summarize: async (prompt) => { prompts.push(prompt); return { summary: "THE SUMMARY", usage: usage(0) }; },
+		}, chatId);
+		return prompts;
+	}
+	const wireOf = (chatId: string) => {
+		const record = chatStore.getChat(chatId)!;
+		return JSON.stringify(course.courseLlmMessages(record.messages as never, record.title, course.courseOf(record)));
+	};
+
+	it("summarizes the current lesson only, and keeps the course context and the lesson's plan", async () => {
+		let messages = lesson([...goal, ...exchanges("coursetalk", 1)] as never[], "limits");
+		messages = ended([...messages, ...exchanges("oldlesson", 8)] as never[]);
+		messages = lesson(messages, "series");
+		const chatId = saved([...messages, ...exchanges("newlesson", 8, THRESHOLD + 1)] as never[]);
+		const [prompt, ...more] = await compact(chatId);
+		assert.equal(more.length, 0);
+		assert.match(prompt!, /newlesson/);
+		assert.doesNotMatch(prompt!, /oldlesson|coursetalk/);
+		const wire = wireOf(chatId);
+		assert.match(wire, /THE SUMMARY/);
+		assert.match(wire, /\[Course context\]/);
+		assert.match(wire, /Plan for series\./);
+		assert.ok(wire.indexOf("Plan for series.") < wire.indexOf("THE SUMMARY"), "the plan stays ahead of the summary");
+		assert.ok(wire.length / 4 < THRESHOLD);
+		assert.deepEqual(await compact(chatId), [], "one summary brings the lesson under the threshold");
+	});
+
+	it("a second summary in one lesson builds on the first; a new lesson starts without either", async () => {
+		const chatId = saved([...lesson(goal, "limits"), ...exchanges("early", 8, THRESHOLD + 1)] as never[]);
+		assert.equal((await compact(chatId)).length, 1);
+		chatStore.saveMessages(chatId, [...chatStore.getChat(chatId)!.messages, ...exchanges("later", 8, THRESHOLD + 1)] as never[]);
+		const [second] = await compact(chatId);
+		assert.match(second!, /THE SUMMARY/);
+		const next = lesson(ended(chatStore.getChat(chatId)!.messages as never[]), "series");
+		chatStore.saveMessages(chatId, [...next, ...exchanges("fresh", 1)] as never[]);
+		assert.doesNotMatch(wireOf(chatId), /THE SUMMARY|early|later/);
+	});
+
+	it("a finished lesson's size does not trigger a summary of the course talk", async () => {
+		const messages = [...lesson(goal, "limits"), ...exchanges("oldlesson", 8, THRESHOLD * 2)] as never[];
+		const chatId = saved(ended(messages));
+		assert.deepEqual(await compact(chatId), []);
+		const record = chatStore.getChat(chatId)!;
+		assert.ok(chatContextTokens(record, record.messages, SYSTEM_TOKENS) < 2_000);
+	});
+
+	it("long course talk is summarized around the finished lessons", async () => {
+		const done = ended([...lesson([...goal, ...exchanges("firsttalk", 4)] as never[], "limits"), ...exchanges("oldlesson", 8)] as never[]);
+		const chatId = saved([...done, ...exchanges("latertalk", 5, THRESHOLD + 1)] as never[]);
+		const [prompt] = await compact(chatId);
+		assert.match(prompt!, /firsttalk/);
+		assert.doesNotMatch(prompt!, /oldlesson/);
+		const wire = wireOf(chatId);
+		assert.match(wire, /THE SUMMARY/);
+		assert.match(wire, /Solid on limits\./, "the lesson's notes stay in the context block");
+		assert.doesNotMatch(wire, /firsttalk|oldlesson/);
+	});
+
+	it("an earlier lesson's plan map stays out of a lesson that has none yet", async () => {
+		const tree = { nodes: [{ id: "epsilon", title: "Epsilon bands", summary: "" }], edges: [] };
+		const planned = [...lesson(goal, "limits"), assistant([call("plan_1", "plan_init")]), toolResult("plan_1", "plan_init", { ok: true, tree })] as never[];
+		const first = saved([...planned, ...exchanges("limitswork", 8, THRESHOLD + 1)] as never[]);
+		chatStore.saveTree(first, tree as never);
+		assert.match((await compact(first))[0]!, /Epsilon bands/);
+		const second = saved([...lesson(ended(planned), "series"), ...exchanges("serieswork", 8, THRESHOLD + 1)] as never[]);
+		chatStore.saveTree(second, tree as never);
+		assert.doesNotMatch((await compact(second))[0]!, /Epsilon bands/);
 	});
 });

@@ -1434,7 +1434,6 @@ export function Chat({
 			.then((res) => res.ok ? res.json() : null)
 			.then((body: { offered?: boolean } | null) => { if (body?.offered) void syncFromServer(); })
 			.catch(() => { /* the card is a convenience */ });
-		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [chatId, kind]);
 	const hasPlan = useMemo(() => planExists(planMessages), [planMessages]);
 	const { isOpen: planOpen, isRestored: planRestored, open: openPlan, close: closePlan, docked: planDocked, onDockChange: onPlanDockChange } =
