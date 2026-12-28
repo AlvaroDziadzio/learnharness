@@ -3,7 +3,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { joinDictation, useDictationTarget } from "@/components/dictation";
 import { composingQuestionKey, pluginQuestionKeySuppressed } from "./plugin-question-keys";
-import { PathInput } from "@/components/path-input";
+import { insertDictationAtCaret, PathInput } from "@/components/path-input";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 
@@ -46,6 +46,8 @@ export function ReadingThinkingField({
 	inputRef?: RefObject<HTMLDivElement | null>;
 }) {
 	const controller = useOptionalInteractionLayers();
+	const ownInputRef = useRef<HTMLDivElement>(null);
+	const fieldRef = inputRef ?? ownInputRef;
 	const [draft, setDraft] = useState(value);
 	// Appends may arrive back-to-back before React commits. Like Chat's
 	// submit mirror, this ref includes every edit synchronously.
@@ -57,8 +59,11 @@ export function ReadingThinkingField({
 		onChange(next);
 	}, [onChange]);
 	useDictationTarget(
-		useCallback((text: string) => applyDraft(joinDictation(draftRef.current, text)), [applyDraft]),
+		useCallback((text: string) => {
+			if (!insertDictationAtCaret(fieldRef.current, text)) applyDraft(joinDictation(draftRef.current, text));
+		}, [applyDraft, fieldRef]),
 		claim,
+		useCallback(() => fieldRef.current, [fieldRef]),
 	);
 	return (
 		<div
@@ -69,7 +74,7 @@ export function ReadingThinkingField({
 				Thinking while reading
 			</div>
 			<PathInput
-				ref={inputRef}
+				ref={fieldRef}
 				value={draft}
 				onValueChange={applyDraft}
 				/* py-0.5 (owner round, 2026-10-07): the scrollbar fix. Source

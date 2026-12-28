@@ -7,7 +7,8 @@ import { usePlugins } from "./plugins";
 import { PluginSubmissionRunner, SubmissionModelEpoch, type SubmissionAttempt } from "./plugin-submission-runner";
 import { assertClipboardSubmissionFits, builtinClipboardSubmission, encodeClipboardImages, restoreSubmittedText, submissionImages, type BuiltinSubmissionCapture, type CaptureClipboardSubmission, type PrepareBuiltinSubmission, type PrepareThinkingSubmission, type PreparePluginQuestionSubmission, type PreparePluginProblemSubmission, type RestoreClearedThinking } from "./plugin-submission-adapters";
 import { ClipboardImageDraft } from "./clipboard-images";
-import { afterPathInputComposition, isPathInputComposing } from "./path-input";
+import { afterPathInputComposition, focusAtCaret, insertDictationAtCaret, isPathInputComposing } from "./path-input";
+import { insertDictation } from "./path-input-dom";
 import { useLearnerImageClipboard } from "./learner-image-clipboard";
 import { SubmittedImages } from "./submitted-images";
 import { usePageSurfaceBoundary, SurfaceRegion } from "./plugin-surfaces";
@@ -46,7 +47,7 @@ import { createDockMorph, createDockWidthMorph } from "@/components/dock-morph";
 import { useAppearance } from "@/components/settings/appearance";
 import { dockContainerMax, layoutFontKey, questionCardGeometry, rootRem, type QuestionLayout } from "@/components/question-layout";
 import { QueuedSteersBody, type QueuedSteerLine } from "@/components/queued-steers";
-import { DictationBar, finishDictation, joinDictation, useDictation, type Dictation } from "@/components/dictation";
+import { DictationBar, dictatedQuestionField, finishDictation, joinDictation, useDictation, type Dictation } from "@/components/dictation";
 import { useFieldCycle } from "@/components/field-cycle";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
@@ -1043,8 +1044,8 @@ export function Chat({
 		// (readRecord/clearError are stable per useChat instance — the
 		//  dep pair [error, chatId] is what the flow actually keys on.)
 	}, [error, chatId, readRecord]);
-	// Voice dictation (STT wave, 2026-09-17): finals append at the end of
-	// the current text (the page owns the separator, dictate-flush style);
+	// Voice dictation (STT wave, 2026-09-17): finals go in at the caret of
+	// the current text (the editor owns the spacing);
 	// interims ghost in the stats bar's middle slot next to the meter.
 	// TAB CYCLES THE CHAT'S FIELDS (owner, keyboard round 2026-10-06):
 	// reading-thinking → the active dock's field → the composer, in
@@ -1062,10 +1063,27 @@ export function Chat({
 		];
 	}, []);
 	useFieldCycle(cycleChatFields);
+	// COURSES keep the text box open under a waiting question, so dictation
+	// goes to whichever of the two the learner used last. A new question takes
+	// the caret itself unless the learner is typing in the text box.
+	const [composerInUse, setComposerInUse] = useState(false);
+	useEffect(() => {
+		if (kind !== "course") return;
+		const follow = (event: FocusEvent) => {
+			const target = event.target instanceof Element ? event.target : null;
+			if (target?.closest('[data-testid="course-question-card"]')) setComposerInUse(false);
+			else if (target?.closest('[data-testid="composer"]')) setComposerInUse(true);
+		};
+		document.addEventListener("focusin", follow);
+		return () => document.removeEventListener("focusin", follow);
+	}, [kind]);
 	const recording = useDictation({
 		// Ref-first (see textRef): the join is computed from the mirror so a
 		// send resuming after `await finish()` reads the dictated tail.
-		append: (t) => { if (!pluginOwnsDock) applyText(joinDictation(textRef.current, t)); },
+		append: (t) => {
+			if (pluginOwnsDock || insertDictationAtCaret(composerInputRef.current, t)) return;
+			applyText(joinDictation(textRef.current, t));
+		},
 		disabled: pluginOwnsDock && !pluginMicAvailable,
 	});
 	const dictation: Dictation = { ...recording,
@@ -1074,11 +1092,11 @@ export function Chat({
 		error: recording.destinationId === "main" ? recording.error : null,
 		blocked: recording.destinationId !== "main" && recording.active,
 	};
-	/* When a dictation run ends, the bare composer takes focus (owner
+	/* When a dictation run ends, the field it wrote to takes focus (owner
 	 * 2026-10-01) — the hands are already on the keyboard from the stop.
-	 * Falling edge of `active` only (idle→idle never focuses), and ONLY the
-	 * composer: with a question pending the Composer is unmounted, the ref
-	 * is null, and the thinking field is left alone by design. */
+	 * Falling edge of `active` only (idle→idle never focuses). A question's
+	 * field only gets it back from the dictation button or from nowhere, so
+	 * a learner already walking the options keeps their place. */
 	const dictationWasActiveRef = useRef(false);
 	const sideComposer = useCallback(() => composerInputRef.current, []);
 	// The shell stays mounted through composer, quiz and practice variants.
@@ -1180,12 +1198,24 @@ export function Chat({
 	}, [nativeMessages, recording.active, recording.destinationId, recording.finishFor, openSideThreadView, sideThread.state, revealDockedSideThread, cancelFloatingRestore, surfaceTarget]);
 	const goToCurrentSideStep = sideThread.state && sideThread.currentSegmentId && sideThread.state.segmentId !== sideThread.currentSegmentId
 		? () => openSideThread({ sourceMessageId: sideThread.currentSegmentId!, anchor: sideThread.state!.anchor }) : undefined;
+	const appendSideDictation = (id: string, text: string) => {
+		const draft = sideThread.draftFor(id);
+		const input = document.querySelector<HTMLTextAreaElement>('[data-testid="side-thread-input"]');
+		if (sideThread.getState()?.threadId !== id || !input || input.value !== draft || typeof input.selectionStart !== "number") {
+			sideThread.saveDraft(id, joinDictation(draft, text), true);
+			return;
+		}
+		const next = insertDictation(draft, { anchor: input.selectionStart, focus: input.selectionEnd }, text);
+		sideThread.saveDraft(id, next.value, true);
+		// The controlled value lands first; writing it moves the caret to the end.
+		requestAnimationFrame(() => { if (input.value === next.value) input.setSelectionRange(next.selection.anchor, next.selection.focus); });
+	};
 	const sideDictationFor = (id: string) => {
 		const destinationId = `side:${id}`;
 		const owns = recording.destinationId === destinationId;
 		return { phase: owns ? recording.phase : "idle" as const, active: owns && recording.active,
 			blocked: !owns && recording.active, error: owns ? recording.error : null, levelRef: recording.levelRef,
-			toggle: () => recording.toggleFor({ id: destinationId, append: (text) => sideThread.saveDraft(id, joinDictation(sideThread.draftFor(id), text), true) }),
+			toggle: () => recording.toggleFor({ id: destinationId, append: (text) => appendSideDictation(id, text) }),
 			finish: () => recording.finishFor(destinationId) };
 	};
 	const dockActionPrefix = useId();
@@ -1240,7 +1270,12 @@ export function Chat({
 		} else if (dictationWasActiveRef.current) {
 			dictationWasActiveRef.current = false;
 			// Do not steal focus from a helper or a newer interaction owner.
-			if (!document.activeElement?.closest('[data-testid="side-thread"]') && !rightPanelOrigin(document.activeElement) && isInteractionScopeEligible(composerInputRef.current, controller)) composerInputRef.current!.focus();
+			const focused = document.activeElement;
+			if (focused?.closest('[data-testid="side-thread"]') || rightPanelOrigin(focused)) return;
+			const questionField = dictatedQuestionField();
+			if (questionField && focused && focused !== document.body && !focused.closest('[data-testid="dictation-toggle"]')) return;
+			const field = questionField ?? composerInputRef.current;
+			if (isInteractionScopeEligible(field, controller)) focusAtCaret(field!);
 		}
 	}, [dictation.active, controller]);
 
@@ -2141,7 +2176,8 @@ export function Chat({
 				preparing={submissionRunner.occupied}
 				initialDraft={questionDraft(pending.key)?.form}
 				onSaveDraft={(form) => saveQuestionDraft(pending.key, { form })}
-				dictationClaim={false}
+				onEscape={dictation.active ? dictation.cancel : undefined}
+				dictationClaim={!composerInUse}
 				compactionRunning={compacting}
 			/>
 		</div>
@@ -2420,7 +2456,7 @@ export function Chat({
 					pricing={pricing}
 					onReserve={reportDockReserve}
 					dictationSlot={<DictationBar dictation={dictation} disabled={pluginOwnsDock && !pluginMicAvailable} />}
-					dictationCancel={dictation.cancel}
+					dictationCancel={dictation.active ? dictation.cancel : undefined}
 					queuedSteers={visibleQueuedSteers(steerQueue, nativeMessages)}
 					setupCta={
 						zeroKeys ? (

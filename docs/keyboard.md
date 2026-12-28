@@ -70,6 +70,10 @@ handling; this is not a guarantee for every OS/IME or layout-specific key.
 
 ## Focus and Esc
 
+- A new question takes the caret when it first opens: the answer box of a written
+  question, **Your thinking** of one with options (Tab then reaches the options).
+  It leaves the caret alone while you type or dictate elsewhere. Dictated text
+  goes in at the caret of the field you last used.
 - **Tab** does not use the browser's normal focus traversal. On composer-bearing
   pages it cycles the live text fields forward, wrapping to the first. In a
   session the order is reading-thinking → active dock fields → composer,

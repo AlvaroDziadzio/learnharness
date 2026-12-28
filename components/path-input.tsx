@@ -7,7 +7,7 @@ import { CitationChip } from "./citation-chip";
 import { actionForBinding, eventBinding, kbdEventForAction } from "@/src/core";
 import { cn } from "../lib/utils";
 import {
-	adjacentPathRange, atomicPathRange, clampPathSelection, insertCitation, insertFilePaths, locateToken,
+	adjacentPathRange, atomicPathRange, clampPathSelection, insertCitation, insertDictation, insertFilePaths, locateToken,
 	normalizePathEdit, normalizePathInputValue, pathInputStaticRange, PathInputHistory, readNativePathInputChips, readPathInput, readPathSelection, renderPathInput,
 	replacePathSelection, restorePathSelection,
 	type ChipHost, type PathEditSnapshot, type TextSelection,
@@ -42,6 +42,8 @@ type Controller = {
 	remember: () => void;
 	isComposing: () => boolean;
 	afterComposition: (action: () => void) => void;
+	insertDictation: (text: string) => boolean;
+	focusAtCaret: () => void;
 };
 
 const editors = new WeakMap<HTMLDivElement, Controller>();
@@ -56,6 +58,21 @@ export function afterPathInputComposition(root: HTMLDivElement | null, action: (
 	const editor = root && editors.get(root);
 	if (editor) editor.afterComposition(action);
 	else action();
+}
+
+/** Write dictated words at the field's caret, or where it last was. The owner's
+ *  onValueChange runs before this returns. False = no editor can take them now
+ *  (none mounted, or an IME composition owns the text): the caller appends. */
+export function insertDictationAtCaret(root: HTMLElement | null | undefined, text: string): boolean {
+	return !!root && (editors.get(root as HTMLDivElement)?.insertDictation(text) ?? false);
+}
+
+/** Focus a field with its caret where the learner left it. Browsers would put
+ *  it at the start of the text. */
+export function focusAtCaret(root: HTMLElement): void {
+	const editor = editors.get(root as HTMLDivElement);
+	if (editor) editor.focusAtCaret();
+	else root.focus({ preventScroll: true });
 }
 
 /**
@@ -94,6 +111,8 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 		// focus, but the next keyboard/programmatic focus belongs at its end.
 		// A pointer click can still choose any caret position normally.
 		let appendCaretOnFocus = false;
+		// Same for words inserted at the caret: focus returns behind them.
+		let insertedCaret: TextSelection | null = null;
 		let beforeEdit: PathEditSnapshot | null = null;
 		let compositionStart: PathEditSnapshot | null = null;
 		let pendingExternal: string | null = null;
@@ -111,12 +130,18 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 			if (selection) saved = selection;
 		}
 		function focusAfterAppend() {
+			if (insertedCaret) {
+				saved = insertedCaret;
+				insertedCaret = null;
+				restorePathSelection(root, saved);
+				return;
+			}
 			if (!appendCaretOnFocus) return;
 			appendCaretOnFocus = false;
 			saved = { anchor: current.length, focus: current.length };
 			restorePathSelection(root, saved);
 		}
-		function pointerFocus() { appendCaretOnFocus = false; }
+		function pointerFocus() { appendCaretOnFocus = false; insertedCaret = null; }
 		function snapshot(): PathEditSnapshot {
 			return { value: current, selection: { ...saved } };
 		}
@@ -133,6 +158,7 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 			next = normalizePathEdit(next, callbacks.current.singleLine);
 			const changed = next.value !== current;
 			appendCaretOnFocus = false;
+			insertedCaret = null;
 			if (changed && record) history.push(before);
 			current = next.value;
 			const nativeChips = native && current === rawValue ? readNativePathInputChips(root, current, currentChips) : null;
@@ -248,7 +274,10 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 			const selection = readPathSelection(root);
 			const previous = beforeEdit ?? snapshot();
 			beforeEdit = null;
-			change({ value: nextValue, selection: selection ?? saved }, { before: previous, native: selection !== null });
+			// Without a readable selection, a caret at the end stays at the end.
+			const atEnd = saved.anchor === current.length && saved.focus === current.length;
+			const fallback = atEnd ? { anchor: nextValue.length, focus: nextValue.length } : saved;
+			change({ value: nextValue, selection: selection ?? fallback }, { before: previous, native: selection !== null });
 		}
 		function keyDown(event: KeyboardEvent) {
 			if (composing.current || event.isComposing || event.keyCode === 229) return;
@@ -349,10 +378,27 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 				else history.reset();
 				const focused = document.activeElement === root;
 				appendCaretOnFocus = dictationAppend && !focused;
+				insertedCaret = null;
 				const selection = saved.anchor === current.length && saved.focus === current.length
 					? { anchor: next.length, focus: next.length } : clampPathSelection(next, saved);
 				current = next;
 				paint(selection, focused);
+			},
+			insertDictation(text) {
+				if (composing.current) return false;
+				remember();
+				change(insertDictation(current, saved, text));
+				if (document.activeElement !== root) insertedCaret = { ...saved };
+				return true;
+			},
+			focusAtCaret() {
+				if (document.activeElement === root) return;
+				const selection = { ...saved };
+				insertedCaret = null;
+				appendCaretOnFocus = false;
+				root.focus({ preventScroll: true });
+				restorePathSelection(root, selection);
+				saved = selection;
 			},
 		};
 		controllerRef.current = controller;

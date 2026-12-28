@@ -9,7 +9,8 @@ import { joinDictation, useDictationTarget } from "@/components/dictation";
 import { useEnterSubmits } from "@/components/enter-submits";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
-import { afterPathInputComposition, isPathInputComposing, PathInput } from "@/components/path-input";
+import { afterPathInputComposition, insertDictationAtCaret, isPathInputComposing, PathInput } from "@/components/path-input";
+import { useQuestionFocus } from "./question-focus";
 import { restoreSubmittedText, type PrepareThinkingSubmission } from "./plugin-submission-adapters";
 import { LearnerImageStrip, useLearnerImageClipboard } from "./learner-image-clipboard";
 import { cn } from "@/lib/utils";
@@ -90,6 +91,7 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 	useDictationTarget(
 		useCallback(
 			(t: string) => {
+				if (insertDictationAtCaret(inputRef.current, t)) return;
 				const v = joinDictation(thinkingRef.current, t);
 				thinkingRef.current = v; editRevision.current++;
 				setThinking(v);
@@ -97,7 +99,10 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 			[],
 		),
 		true,
+		useCallback(() => inputRef.current, []),
 	);
+	// A plugin problem's own editor comes first there; leave its focus alone.
+	useQuestionFocus(problemCallId, expanded && !customInput, () => inputRef.current);
 
 	useLayoutEffect(() => { viewReader?.changed?.(); }, [viewReader, thinking]);
 	const submit = () => {

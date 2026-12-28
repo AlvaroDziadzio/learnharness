@@ -7,6 +7,7 @@ import { RightPanelRegion, RightPanelRevealButton } from "./right-panel";
 import { Conversation, ConversationContent, ConversationEmptyState } from "@/components/ai-elements/conversation";
 import { Composer } from "@/components/composer";
 import { DictationBar, joinDictation, useDictation } from "@/components/dictation";
+import { focusAtCaret, insertDictationAtCaret } from "@/components/path-input";
 import { useFieldCycle } from "@/components/field-cycle";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
@@ -127,7 +128,7 @@ export function DraftShell({
 	const panelRef = useRef<HTMLElement>(null);
 	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === "/chat/new", viewKey: `/chat/new:${mode === "practice" ? "practice" : "teach"}`, bodyRef, frameRef, panelRef, panelView: ["draft", mode === "practice" ? "practice" : "teaching"] });
 	const chromeStyle = useSurfaceChromeStyle(surfaceTarget);
-	// Voice dictation (STT wave, 2026-09-17): finals append at the end of the
+	// Voice dictation (STT wave, 2026-09-17): finals go in at the caret of the
 	// draft text (via the parent's onChange — the truth lives there); the
 	// strip lives in the stats bar's middle slot.
 	// Tab navigates INTO the composer (owner, keyboard round 2026-10-06):
@@ -137,7 +138,7 @@ export function DraftShell({
 		[]);
 	useFieldCycle(cycleComposer);
 	const dictation = useDictation({
-		append: (t) => onChange(joinDictation(text, t)),
+		append: (t) => { if (!insertDictationAtCaret(composerInputRef.current, t)) onChange(joinDictation(text, t)); },
 	});
 	// A LIVE dictation keeps the composer sendable ("nothing gets lost"
 	// round, owner 2026-10-01): the spoken text is deferred in the run's
@@ -165,7 +166,7 @@ export function DraftShell({
 			dictationWasActiveRef.current = true;
 		} else if (dictationWasActiveRef.current) {
 			dictationWasActiveRef.current = false;
-			if (isInteractionScopeEligible(composerInputRef.current, controller)) composerInputRef.current!.focus();
+			if (isInteractionScopeEligible(composerInputRef.current, controller)) focusAtCaret(composerInputRef.current!);
 		}
 	}, [dictation.active, controller]);
 	return (

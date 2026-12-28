@@ -70,6 +70,14 @@ export function rmsToMeter(rms: number): number {
 }
 
 let questionTarget: ((text: string) => void | Promise<void>) | null = null;
+let questionField: (() => HTMLElement | null) | null = null;
+let recordedField: (() => HTMLElement | null) | null = null;
+/** The question field that the latest main recording wrote to; null when it
+ * wrote to the composer, or when that question is gone. */
+export function dictatedQuestionField(): HTMLElement | null {
+	const field = recordedField?.() ?? null;
+	return field?.isConnected ? field : null;
+}
 let composerTarget: ((text: string) => void) | null = null;
 
 /** File references use the same default destination as dictation. */
@@ -86,24 +94,27 @@ export function finishDictation(): Promise<void> {
 export function joinDictation(current: string, final: string): string {
 	return current ? current.replace(/\s+$/, "") + " " + final : final;
 }
-export function usePluginQuestionDictationTarget(append: (text: string) => void | Promise<void>, claimed: boolean) {
+export function usePluginQuestionDictationTarget(append: (text: string) => void | Promise<void>, claimed: boolean, field?: () => HTMLElement | null) {
 	useEffect(() => {
 		if (!claimed) return;
 		questionTarget = append;
+		questionField = field ?? null;
 		return () => {
 			if (questionTarget === append) {
 				if (recordingTarget === append) cancelGlobalDictation();
-				questionTarget = null;
+				questionTarget = null; questionField = null;
 			}
 		};
-	}, [append, claimed]);
+	}, [append, claimed, field]);
 }
-export function useDictationTarget(append: (text: string) => void, claimed: boolean) {
+/** `field` must be stable: it reads the input that `append` writes to. */
+export function useDictationTarget(append: (text: string) => void, claimed: boolean, field?: () => HTMLElement | null) {
 	useEffect(() => {
 		if (!claimed) return;
 		questionTarget = append;
-		return () => { if (questionTarget === append) questionTarget = null; };
-	}, [append, claimed]);
+		questionField = field ?? null;
+		return () => { if (questionTarget === append) { questionTarget = null; questionField = null; } };
+	}, [append, claimed, field]);
 }
 
 export type DictationPhase = "idle" | "connecting" | "recording" | "stopping";
@@ -258,6 +269,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 		if (recordingOwner !== null && recordingOwner !== owner) { setError(DICTATION_ACTIVE_ELSEWHERE); return; }
 		const target = destination ?? { id: "main", append: primary ? questionTarget ?? appendRef.current : (text: string) => appendRef.current(text) };
 		destinationRef.current = target; setDestinationId(target.id);
+		if (primary && !destination) recordedField = questionTarget ? questionField : null;
 		recordingOwner = owner; recordingTarget = target.append; setDictationActive(true);
 		setError(null); setSetupRow(null); appendFailureRef.current = null;
 		setPhase("connecting");

@@ -7,7 +7,8 @@ import type { PluginQuestionDraft } from "./session-core";
 import type { QuestionRendererRegistration } from "./plugin-manager";
 import { useEditorWidthPreference, type EditorWidthPreference } from "./plugin-editor-width";
 import { QuestionDockBar } from "./question-dock";
-import { PathInput } from "./path-input";
+import { insertDictationAtCaret, PathInput } from "./path-input";
+import { useQuestionFocus } from "./question-focus";
 import { finishDictation, joinDictation, usePluginQuestionDictationTarget } from "./dictation";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
@@ -127,16 +128,18 @@ export function PluginQuestionDockContent({ viewReader, widthPreference, snapsho
 		},
 	}), [controller, readingRef]);
 
+	const readThinking = useCallback(() => thinking.current, []);
 	const speechLease = snapshot.showThinking ? null : lease.current;
 	const append = useCallback(async (text: string) => {
 		const now = current.current;
 		if (now.reveal || keyOf(now.snapshot) !== key) return; // Reading owns the unrevealed phase.
 		// Host thinking is a draft channel, not plugin execution authority:
 		// an already-captured final must survive reconciliation or compaction.
-		if (snapshot.showThinking) { draft.thinking = joinDictation(draft.thinking, text); render(); }
+		if (snapshot.showThinking) { if (insertDictationAtCaret(thinking.current, text)) return; draft.thinking = joinDictation(draft.thinking, text); render(); }
 		else if (!failed && speechLease === lease.current && now.registration && leaseRegistration.current === now.registration && now.available) await speechLease?.append(text);
 	}, [key, snapshot.showThinking, speechLease, reveal, failed, draft]);
-	usePluginQuestionDictationTarget(append, !reveal);
+	usePluginQuestionDictationTarget(append, !reveal, readThinking);
+	useQuestionFocus(key, expanded && !reveal && snapshot.showThinking, readThinking);
 	const micAvailable = reveal || snapshot.showThinking || (!!registration && leaseRegistration.current === registration && !!lease.current?.speech && available && !failed);
 	useEffect(() => { onMicAvailable(micAvailable); return () => onMicAvailable(false); }, [micAvailable, onMicAvailable]);
 	const unavailable = canonicalReady && (!available || !registration || failed);

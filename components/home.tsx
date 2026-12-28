@@ -11,6 +11,7 @@ import { SetupDialog } from "@/components/setup-dialog";
 import { ComposerActions, NodePickerControl } from "@/components/composer-actions";
 import { useModelSetup, selectedModelUnavailable, openModelPicker, ZeroKeysPill } from "@/components/setup-cta";
 import { DictationBar, joinDictation, useDictation } from "@/components/dictation";
+import { focusAtCaret, insertDictationAtCaret } from "@/components/path-input";
 import { useFieldCycle } from "@/components/field-cycle";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
@@ -62,12 +63,13 @@ export function Home({
 	// stores slots only; the learner sends the message themselves).
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
 	const [setupOpen, setSetupOpen] = useState(false);
-	// Voice dictation (STT wave, 2026-09-17): finals append at the end of the
+	// Voice dictation (STT wave, 2026-09-17): finals go in at the caret of the
 	// topic draft; the strip lives in the stats bar's middle slot.
 	const dictation = useDictation({
 		// Ref-first: the join reads the mirror so the send resuming after
 		// `await finish()` sees the dictated tail.
 		append: (t) => {
+			if (insertDictationAtCaret(topicInputRef.current, t)) return;
 			const v = joinDictation(topicRef.current, t);
 			topicRef.current = v;
 			setTopic(v);
@@ -95,7 +97,7 @@ export function Home({
 			dictationWasActiveRef.current = true;
 		} else if (dictationWasActiveRef.current) {
 			dictationWasActiveRef.current = false;
-			if (isInteractionScopeEligible(topicInputRef.current, controller)) topicInputRef.current!.focus();
+			if (isInteractionScopeEligible(topicInputRef.current, controller)) focusAtCaret(topicInputRef.current!);
 		}
 	}, [dictation.active, controller]);
 

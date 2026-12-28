@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
-import { PathInput, INSERT_CITATION_EVENT, INSERT_FILE_PATHS_EVENT, UPDATE_CITATION_EVENT } from "../components/path-input.tsx";
+import { insertDictationAtCaret, PathInput, INSERT_CITATION_EVENT, INSERT_FILE_PATHS_EVENT, UPDATE_CITATION_EVENT } from "../components/path-input.tsx";
 import {
 	PATH_CARET_ATTRIBUTE, PATH_SOURCE_ATTRIBUTE, PathInputHistory, adjacentPathRange, atomicPathRange,
-	insertCitation, insertFilePaths, normalizePathEdit, normalizePathInputValue, pathInputOffset, pathInputPoint, pathInputStaticRange, readPathInput,
+	insertCitation, insertDictation, insertFilePaths, normalizePathEdit, normalizePathInputValue, pathInputOffset, pathInputPoint, pathInputStaticRange, readPathInput,
 	readNativePathInputChips, readPathSelection, renderPathInput, replacePathSelection, restorePathSelection,
 } from "../components/path-input-dom.ts";
 import { quoteFilePath } from "../src/core/file-paths.ts";
@@ -963,4 +963,41 @@ test("Backspace after a citation chip deletes the whole link", async () => {
 	f.select(2 + link.length);
 	await f.event("keydown", { key: "Backspace" });
 	assert.equal(f.value, "a ");
+});
+
+test("dictated words go in at the caret, spaced from their neighbors", () => {
+	const at = (value: string, anchor: number, text: string, focus = anchor) => {
+		const next = insertDictation(value, { anchor, focus }, text);
+		return `${next.value.slice(0, next.selection.anchor)}|${next.value.slice(next.selection.focus)}`;
+	};
+	assert.equal(at("", 0, "Hello."), "Hello.|");
+	assert.equal(at("one two", 7, "three"), "one two three|");
+	assert.equal(at("one three", 3, "two"), "one two| three");
+	assert.equal(at("one three", 4, "two"), "one two| three");
+	assert.equal(at("two", 0, "one"), "one| two");
+	assert.equal(at("one.", 3, "two"), "one two|.");
+	assert.equal(at("f()", 2, "x"), "f(x|)");
+	assert.equal(at("one\n", 4, "two"), "one\ntwo|");
+	assert.equal(at("one wrong three", 4, "two", 9), "one two| three");
+	const token = quoteFilePath("/course/notes.pdf");
+	assert.equal(at(`a ${token} b`, 5, "new"), "a new| b", "a chip is never split");
+});
+
+test("dictation inserts at the last caret without taking focus, and focus returns behind the words", async () => {
+	const f = await fixture("one three");
+	f.select(3);
+	const elsewhere = f.doc.getElementById("elsewhere")!;
+	elsewhere.focus();
+	await act(async () => { assert.equal(insertDictationAtCaret(f.root, "two"), true); });
+	assert.equal(f.value, "one two three");
+	assert.equal(f.doc.activeElement, elsewhere);
+	await act(async () => { insertDictationAtCaret(f.root, "and a half"); });
+	assert.equal(f.value, "one two and a half three", "a second run continues behind the first");
+	f.root.focus();
+	restorePathSelection(f.root, { anchor: 0, focus: 0 });
+	await f.event("focus");
+	assert.deepEqual(readPathSelection(f.root), { anchor: 18, focus: 18 });
+	await f.event("keydown", { key: "z", ctrlKey: true });
+	assert.equal(f.value, "one two three", "each run is one undo step");
+	assert.equal(insertDictationAtCaret(null, "lost"), false);
 });

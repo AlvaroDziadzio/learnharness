@@ -318,6 +318,17 @@ export function insertFilePaths(value: string, selection: TextSelection, paths: 
 	return replacePathSelection(value, selection, before + text + after);
 }
 
+/** Insert dictated words at the caret (or over the selection), spaced from the
+ *  words around them. Punctuation and brackets keep hugging their neighbor. */
+export function insertDictation(value: string, selection: TextSelection, text: string): PathEditSnapshot {
+	const { start, end } = atomicPathRange(value, selection);
+	const before = start > 0 && !/[\s([{“‘]/.test(value[start - 1]!) && !/^\s/.test(text) ? " " : "";
+	const after = end < value.length && !/[\s.,;:!?)\]}”’]/.test(value[end]!) && !/\s$/.test(text) ? " " : "";
+	const next = replacePathSelection(value, selection, before + text + after);
+	const caret = start + before.length + text.length;
+	return { value: next.value, selection: { anchor: caret, focus: caret } };
+}
+
 /** Insert a citation link at the saved range: a separating space before it
  *  when needed, and one space after it that replaces an existing one. */
 export function insertCitation(value: string, selection: TextSelection, link: string) {

@@ -24,15 +24,16 @@ import type { AskToolInput, QuizToolInput } from "../src/core/question-core.ts";
 // measures — not real line wrapping, which the browser check covers.
 const dom = parseHTML("<html><body></body></html>");
 let measurements = 0;
+// Only geometry reads count: focus checks also read styles, for visibility.
 const style = (el: Element) => ({
-	paddingLeft: "16px", paddingRight: "16px", borderLeftWidth: "0px", borderRightWidth: "0px",
+	get paddingLeft() { measurements++; return "16px"; }, paddingRight: "16px", borderLeftWidth: "0px", borderRightWidth: "0px",
 	overflowX: el.matches("[data-test-inline-atom]") && el.closest("[data-question-measure-unwrapped]") ? "auto" : "visible",
 	width: (el as HTMLElement).style?.width ?? "",
 });
 Object.assign(globalThis, {
 	window: dom.window, document: dom.document, HTMLElement: dom.window.HTMLElement,
 	IS_REACT_ACT_ENVIRONMENT: true,
-	getComputedStyle: (el: Element) => { measurements++; return style(el); },
+	getComputedStyle: (el: Element) => style(el),
 	ResizeObserver: class { observe() {} disconnect() {} },
 	requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
 	cancelAnimationFrame: (id: number) => clearTimeout(id),

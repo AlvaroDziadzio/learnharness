@@ -11,7 +11,8 @@ import { isInteractionScopeEligible, isPluginWidgetLocalKey } from "./plugin-inp
 import { isFocusedThinSelectKey } from "./thin-select-keys";
 import { composingQuestionKey, pluginQuestionKeySuppressed } from "./plugin-question-keys";
 import { rightPanelOrigin } from "./right-panel-state";
-import { PathInput, pathInputClassName } from "@/components/path-input";
+import { insertDictationAtCaret, PathInput, pathInputClassName } from "@/components/path-input";
+import { useQuestionFocus } from "@/components/question-focus";
 import { MalformedQuestion } from "@/components/malformed-question";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { QuestionPreview } from "@/components/question-preview";
@@ -485,9 +486,18 @@ function QuestionDockForm({
 	// mode owns "Your answer", select modes own "Your thinking". The claim
 	// is effect-scoped, so the question unmounting releases it and
 	// dictation falls back to the composer automatically.
+	// The words go in at the caret of the field the learner last used here.
+	const otherInputRef = useRef<HTMLDivElement>(null);
+	const thinkingRef = useRef<HTMLDivElement>(null);
+	const answerRef = useRef<HTMLDivElement>(null);
+	const lastFieldRef = useRef<HTMLElement | null>(null);
+	const dictationField = useCallback((): HTMLElement | null =>
+		lastFieldRef.current?.isConnected ? lastFieldRef.current : answerRef.current ?? thinkingRef.current, []);
+	useQuestionFocus(toolCallId, !!active, () => answerRef.current ?? thinkingRef.current);
 	useDictationTarget(
 		useCallback(
 			(t: string) => {
+				if (insertDictationAtCaret(dictationField(), t)) return;
 				// Ref-first (see the refs block above): the join is computed from
 				// the mirror, then both mirrors agree with state — a submit
 				// resuming post-finish reads the tail, never a stale closure.
@@ -501,11 +511,12 @@ function QuestionDockForm({
 					setThinking(v);
 				}
 			},
-			[qd.mode],
+			[qd.mode, dictationField],
 		),
 		// Released while a teach check sits unrevealed (owner 2026-10-03):
 		// the reading-thinking field owns dictated speech during the reading.
 		dictationClaim,
+		dictationField,
 	);
 
 	const toggle = (idx: number) => setSel(toggleOption(selectMode, sel, idx));
@@ -606,11 +617,9 @@ function QuestionDockForm({
 	   The listener is document-level and lives only while the dock is
 	   expanded — collapsed, the bar's native Enter expands it. */
 	const [kbdIdx, setKbdIdx] = useState<number | null>(null);
-	const otherInputRef = useRef<HTMLDivElement>(null);
 	// Selecting Other moves focus into its input during keydown. Remember only
 	// that physical shortcut's repeats, not fresh typing in the newly focused field.
 	const otherFocusKey = useRef<string | null>(null);
-	const thinkingRef = useRef<HTMLDivElement>(null);
 	// One row past the options is the trailing row: quiz → don't-know,
 	// ask → Other (a question never has both). Text mode (ask/explain)
 	// has no rows — the composer IS the answer surface.
@@ -942,7 +951,12 @@ function QuestionDockForm({
 							ref={otherInputRef}
 							singleLine
 							value={other}
+							onFocus={(e) => { lastFieldRef.current = e.currentTarget; }}
 							onValueChange={(value) => {
+								// Mirrored like the other fields: a submit that waited
+								// for dictation reads this before React re-renders.
+								formValues.current = { ...formValues.current, other: value,
+									sel: formValues.current.sel.otherSelected ? formValues.current.sel : toggleOther(selectMode, formValues.current.sel) };
 								setOther(value);
 								// Typing selects the row — displacing in
 								// single-select, alongside the siblings in multi.
@@ -1047,6 +1061,8 @@ function QuestionDockForm({
 					<LearnerImageStrip clipboard={clipboard} />
 					{qd.mode === "text" ? (
 						<PathInput
+							ref={answerRef}
+							onFocus={(e) => { lastFieldRef.current = e.currentTarget; }}
 							onPasteImages={clipboard.onPasteImages}
 							value={text}
 							onValueChange={(value) => {
@@ -1079,6 +1095,7 @@ function QuestionDockForm({
 						<PathInput
 							onPasteImages={clipboard.onPasteImages}
 							ref={thinkingRef}
+							onFocus={(e) => { lastFieldRef.current = e.currentTarget; }}
 							value={thinking}
 							onValueChange={(value) => {
 								thinkingTextRef.current = value;

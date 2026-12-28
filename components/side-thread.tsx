@@ -90,6 +90,8 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 		if (draft !== undefined && draft !== draftRef.current) { draftRef.current = draft; setQuestion(draft); }
 	}, [draft]);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
+	// A restored draft continues at its end, by keyboard or dictation.
+	useLayoutEffect(() => { const input = inputRef.current; input?.setSelectionRange?.(input.value.length, input.value.length); }, []);
 	const scrollRef = useRef<HTMLDivElement>(null);
 	useEffect(() => { if (!state.restored && isInteractionScopeEligible(inputRef.current, controller)) inputRef.current?.focus({ preventScroll: true }); }, [state.mode, state.restored, controller]);
 	useEffect(() => {
